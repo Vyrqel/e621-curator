@@ -354,7 +354,10 @@ Two things follow from having them:
 **Writes shrink.** A post tagged `fox canid canine mammal` stores just `fox` —
 everything the remaining tags imply is dropped, because it's recoverable.
 Tags are also mapped through the alias table on the way in, so nothing stale
-gets written.
+gets written. Posts already cached are re-reduced against each new export as
+part of its ingest, in the same transaction that commits the new graph, so a
+tag e621 aliases or newly implies is rewritten that night rather than left
+under a spelling searches no longer use.
 
 **Searches expand.** Review-mode filtering walks the implication graph upward
 from a post's stored tags before matching, so querying `canine` still finds

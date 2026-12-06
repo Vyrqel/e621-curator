@@ -497,9 +497,10 @@ def reencode_tag_cache():
     its blob.
 
     A graph refresh can make more of a post's tags redundant (new implication)
-    or rename them (new alias); this applies that to blobs written before it.
-    The ranks themselves don't change here — the tag ingest already keeps every
-    blob in step with them — so this is purely the reduce() pass. One
+    or rename them (new alias). The tag ingest already re-reduces every post
+    against the graph it ingests, so this only has work to do when the graph
+    was ingested some other way, or a post was written by older code. The
+    ranks don't change here, so it is purely the reduce() pass. One
     transaction under the codec lock; an undecodable blob is dropped and left
     for the backfill to refetch.
 

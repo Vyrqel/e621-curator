@@ -124,12 +124,10 @@ class _TagGraph:
 
         if row is not None:
             try:
-                self._aliases = dict(self._unpack(row["aliases_blob"]))
-                adjacency = {}
-                for ante, cons in self._unpack(row["implications_blob"]):
-                    adjacency.setdefault(ante, []).append(cons)
-                self._implies = {k: tuple(v) for k, v in adjacency.items()}
-                self._alias_keys = tuple(sorted(self._aliases))
+                self._set_data(
+                    self._unpack(row["aliases_blob"]),
+                    self._unpack(row["implications_blob"]),
+                )
                 self.updated_at = row["updated_at"]
                 self.alias_count = row["alias_count"]
                 self.implication_count = row["implication_count"]
@@ -140,6 +138,27 @@ class _TagGraph:
                 self._alias_keys = ()
 
         self._loaded = True
+
+    def _set_data(self, alias_pairs, edges):
+        self._aliases = dict(alias_pairs)
+        adjacency = {}
+        for ante, cons in edges:
+            adjacency.setdefault(ante, []).append(cons)
+        self._implies = {k: tuple(v) for k, v in adjacency.items()}
+        self._ancestors = {}
+        self._alias_keys = tuple(sorted(self._aliases))
+
+    @classmethod
+    def from_data(cls, aliases, edges):
+        """A standalone graph over freshly ingested data, never loaded from or
+        written to the DB. The ingest uses one to reduce cached posts against
+        the new graph before it is committed and swapped in."""
+        graph = cls()
+        graph._set_data(aliases.items(), edges)
+        graph.alias_count = len(aliases)
+        graph.implication_count = len(edges)
+        graph._loaded = True
+        return graph
 
     def _ensure_loaded_locked(self):
         if not self._loaded:
@@ -1185,8 +1204,16 @@ def _ingest_implications(path, aliases):
     return edges
 
 
-def _ingest_tags_table(path, aliases):
-    """Rebuild the chunked tag store from tags.csv.
+def _ingest_tags_table(path, aliases, new_graph, write_graph):
+    """Rebuild the chunked tag store from tags.csv, and with it re-encode the
+    post tag cache and commit the new alias/implication graph.
+
+    `new_graph` is the freshly ingested graph (_TagGraph.from_data); every
+    cached post is re-reduced against it, so a tag e621 aliased or newly
+    implied since the last ingest is rewritten the same night instead of
+    waiting for a --rebuild-tag-data. `write_graph(conn)` persists that graph.
+    Both happen in the store's transaction, so the stored graph, the tag
+    store and every post reduced against them always commit together.
 
     Kept rows are those with post_count >= TAG_MIN_POST_COUNT that aren't
     alias antecedents — a dead spelling should never be offered as a
@@ -1283,18 +1310,23 @@ def _ingest_tags_table(path, aliases):
                 built = _TagStore.build(conn, _sorted_rows, total_rows=kept)
                 new_ranks = _TagRanks.load(conn)
                 blob_stats = reencode_all_blobs(
-                    conn, old_ranks, new_ranks, label="Tag cache"
+                    conn, old_ranks, new_ranks, transform=new_graph.reduce,
+                    label="Tag cache",
                 )
+                write_graph(conn)
             finally:
                 conn.execute("DROP TABLE IF EXISTS temp.tag_sort")
         if new_ranks is not None:
+            # Swap both in while still holding the lock, so nothing pairs the
+            # newly reduced posts with the old graph's expansions.
             _tag_ranks.install(new_ranks)
+            _tag_graph.invalidate()
     finally:
         if locked:
             _tag_ranks.lock.release()
 
     _tag_store.invalidate()
-    log_blob_stats("Tag cache: re-encoded against the new ranks", blob_stats)
+    log_blob_stats("Tag cache: re-encoded and re-reduced against the new export", blob_stats)
 
     log.info(
         f"Tag store: {rows} tag rows -> {kept} kept "
@@ -1319,13 +1351,11 @@ def _ingest_tag_data(paths):
     """Parse and persist all three exports. Nothing is pruned to our corpus."""
     aliases = _ingest_aliases(paths["tag_aliases"])
     edges = _ingest_implications(paths["tag_implications"], aliases)
-    tag_count = _ingest_tags_table(paths["tags"], aliases)
-
     aliases_blob = _TagGraph._pack(aliases.items())
     implications_blob = _TagGraph._pack(edges)
-
     now = int(time.time())
-    with db() as conn:
+
+    def write_graph(conn):
         conn.execute(
             """INSERT INTO tag_graph
                (id, aliases_blob, implications_blob,
@@ -1346,7 +1376,9 @@ def _ingest_tag_data(paths):
             ),
         )
 
-    _tag_graph.invalidate()
+    tag_count = _ingest_tags_table(
+        paths["tags"], aliases, _TagGraph.from_data(aliases, edges), write_graph
+    )
 
     stats = {
         "aliases": len(aliases),
