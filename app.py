@@ -11,7 +11,7 @@ either runs a one-shot maintenance command or starts the server. Everything
 else lives in the helpers/ package:
 
     helpers/config.py       constants, paths and tunables
-    helpers/tagcodec.py     compact binary tag-blob codec (varint + zstd dict)
+    helpers/tagcodec.py     tag-blob codec (global-rank varints) and rank table
     helpers/runtime.py      credentials, logging, the Flask app and logger
     helpers/database.py     schema, migrations, connection helper, VACUUM
     helpers/userfiles.py    queries.txt / blacklist.txt / the additions files
@@ -21,7 +21,7 @@ else lives in the helpers/ package:
     helpers/maintenance.py  favorites sync and the maintenance thread
     helpers/search.py       query parsing, matching, unseen-post selection
     helpers/posts.py        post/tag/relation caching and purging
-    helpers/tagcache.py     tag-cache backfill/refresh, dictionary retraining
+    helpers/tagcache.py     tag-cache backfill/refresh, re-reduce pass
     helpers/taggraph.py     tag exports: alias/implication graph, tag store
     helpers/web.py          Flask routes
 
@@ -101,10 +101,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--rebuild-tag-data",
         action="store_true",
-        help="Re-ingest the tags/alias/implication exports, then retrain the "
-        "zstd dictionary and rewrite every tag blob against it, then exit. The "
-        "two halves are always run together — the retrain re-reduces tags "
-        "using the graph, so it only means anything after a refresh.",
+        help="Re-ingest the tags/alias/implication exports, then re-reduce "
+        "every cached tag blob against the new graph, then exit. The two "
+        "halves are always run together — the re-reduce uses the graph, so "
+        "it only means anything after a refresh.",
     )
     parser.add_argument(
         "--local-csv",

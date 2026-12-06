@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS refresh_progress (
 
 CREATE TABLE IF NOT EXISTS post_tags (
     post_id INTEGER PRIMARY KEY,
-    tags_blob BLOB NOT NULL,       -- compressed binary encoding (see encode_tags/decode_tags)
+    tags_blob BLOB NOT NULL,       -- global-rank encoding (see encode_tags/decode_tags)
     cached_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_post_tags_cached_at ON post_tags(cached_at);
@@ -98,16 +98,6 @@ CREATE TABLE IF NOT EXISTS post_relations (
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_post_relations_parent ON post_relations(parent_id);
-
-CREATE TABLE IF NOT EXISTS tag_dicts (
-    -- 'dict' = current (blobs flagged 1 reference this), 'dict_old' =
-    -- previous (blobs flagged 0, stranded because they failed to rewrite
-    -- during the last retrain, reference this). At most two rows ever exist.
-    label TEXT PRIMARY KEY CHECK (label IN ('dict', 'dict_old')),
-    dict_blob BLOB NOT NULL,       -- raw zstd dictionary bytes
-    trained_on INTEGER NOT NULL,   -- number of samples used for training
-    created_at INTEGER NOT NULL
-);
 
 -- Single-row table: the alias + implication graph, zstd-compressed.
 -- Stored as blobs rather than relational rows because it's only ever read as
@@ -158,9 +148,9 @@ CREATE TABLE IF NOT EXISTS tag_chunks (
 );
 
 -- Single row: the dictionary the chunks were compressed against, plus totals.
--- Separate from tag_dicts, which belongs to the post_tags codec and retrains on
--- a completely different schedule. Rewritten wholesale on every tag ingest, so
--- there is no old-dictionary rotation to manage here.
+-- Rewritten wholesale on every tag ingest, so there is no old-dictionary
+-- rotation to manage. The post_tags blobs are encoded against ranks derived
+-- from these chunks, which is why the ingest re-encodes them too.
 CREATE TABLE IF NOT EXISTS tag_store (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     dict_blob BLOB,                -- NULL when the corpus was too small to train
@@ -253,8 +243,8 @@ def run_vacuum():
     the elapsed time is logged on every run so drift is visible.
 
     Runs after the operations that actually churn pages — a full tag data
-    ingest rewrites the tags table wholesale and a dict retrain rewrites every
-    blob in post_tags, both of which leave a lot of free space behind.
+    ingest rewrites the tags table wholesale and re-encodes every blob in
+    post_tags, both of which leave a lot of free space behind.
 
     The lock is advisory and non-blocking: if a vacuum is already running,
     a second caller skips rather than queueing up behind it.
@@ -300,8 +290,10 @@ def init_db():
         _migrate_schema(conn)
 
     from .store import purge_damaging_query_data
+    from .tagcodec import migrate_v3_blobs
 
     purge_damaging_query_data()
+    migrate_v3_blobs()
 
 
 # ---------- File loaders ----------

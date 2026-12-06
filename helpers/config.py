@@ -81,36 +81,36 @@ SUGGEST_LIMIT = 12
 # ---------- Tag codec ----------
 # Compact binary encoding for e621 tag dicts.
 #
-# Raw payload format (v3, produced by _encode_raw_v3 / consumed by
-# _decode_raw_v3). The raw payload is never stored on its own — only the
-# wrapper's marker byte is written to disk. Note this is the codec's own
-# versioning and has nothing to do with the e621 v2 response format:
-#   1 byte : flags
+# Stored blob format (v4). No compression and no dictionary: tags are stored
+# as their GLOBAL RANK — position in the tag store ordered by post_count
+# descending, ties broken by name — so the common tags that dominate every
+# post get the smallest numbers. zstd made these payloads bigger, not smaller:
+# a frame header outweighs anything it can find in ~40 bytes of varints.
+#   1 byte : header
+#              bits 6-7 : format, 01 = v4. (A legacy v3 blob starts 0x03, so
+#                         the two can never be confused.)
+#              bits 3-5 : reserved, MUST be written as 0.
+#              bit  2   : literals section present
 #              bits 0-1 : rating — 00=s, 01=q, 10=e, 11=unknown/None.
-#                         e621 has exactly three ratings, so 11 is free and
-#                         doubles as the "not yet known" sentinel.
-#              bits 2-7 : reserved, MUST be written as 0 and ignored on read
-#                         (append-only room for future per-post flags).
-#   For each of the 9 categories in TAG_CATEGORIES order:
-#     varint (LEB128) : tag count for this category
-#     N null-terminated UTF-8 strings: the tags
+#   if literals present:
+#     varint : number of ranks that follow
+#   varints (LEB128) : the post's tag ranks, sorted ascending, delta-coded
+#                      (first value is the rank itself). Without literals they
+#                      run to the end of the blob.
+#   literals, to the end of the blob, each:
+#     1 byte : category index (TAG_CATEGORIES)
+#     NUL-terminated UTF-8 name
 #
-# Stored blob wrapper format (v3, marker 0x03):
-#   1 byte  : format marker (0x03)
-#   1 byte  : dict flag — 1 = compressed against the current dict ('dict'
-#             label), 0 = stranded on the previous dict ('dict_old' label).
-#   N bytes : zstd frame of the raw payload
+# Category is not stored per ranked tag: the store holds each tag's category
+# and a post that disagrees with it (or a tag the store doesn't have at all,
+# e.g. below TAG_MIN_POST_COUNT) goes into the literals instead, so decoding
+# is lossless. Within-category order is not stored; decode sorts each list by
+# name, which is the order e621 returns them in.
 #
-# All blobs in the database are confirmed v3; the legacy v2 wrapper (2-byte
-# incrementing dictionary version) and its migration path have been removed
-# entirely.
-#
-# There are only ever at most two dictionaries in tag_dicts at once: the one
-# labeled 'dict' (current) and the one labeled 'dict_old' (previous). A
-# retrain decodes and re-encodes every blob against the new dict, flagging
-# it 1; a blob that fails to decode is left untouched and stays flagged 0,
-# which is what keeps 'dict_old' alive — it is dropped once no blob
-# references it. There is no dictionary version counter to maintain.
+# Ranks move on every tag ingest, and a blob only decodes against the exact
+# ranks it was written with. The ingest therefore re-encodes every blob in the
+# same transaction that rewrites the tag store, under _tag_ranks.lock (see
+# tagcodec.py) — there is no per-blob rank version to fall back on.
 #
 # Category membership is stored BY INDEX, not by name. NEVER reorder
 # TAG_CATEGORIES — it would silently corrupt every existing blob. Any future
@@ -152,7 +152,9 @@ DICT_SEARCH_MIN_BYTES = 4 * 1024
 DICT_SEARCH_MAX_BYTES = 1024 * 1024
 DICT_HOLDOUT_FRACTION = 0.2
 
-_BLOB_FMT_V3 = 0x03  # current blob wrapper: marker + 1-byte dict flag + frame
+_BLOB_FMT_MASK = 0xC0  # header bits 6-7: blob format
+_BLOB_FMT_V4 = 0x40
+_BLOB_HAS_LITERALS = 0x04
 
 # 2-bit rating codes. NEVER renumber — these are baked into stored blobs.
 _RATING_BITS = {"s": 0b00, "q": 0b01, "e": 0b10}

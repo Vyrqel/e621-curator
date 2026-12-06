@@ -43,7 +43,15 @@ from .config import (
 from .database import db, run_vacuum
 from .e6api import _session, rate_limit
 from .runtime import _log_next, log
-from .tagcodec import _get_varint, _put_varint, train_best_dict
+from .tagcodec import (
+    _get_varint,
+    _put_varint,
+    _TagRanks,
+    _tag_ranks,
+    log_blob_stats,
+    reencode_all_blobs,
+    train_best_dict,
+)
 
 
 class _TagGraph:
@@ -1198,75 +1206,96 @@ def _ingest_tags_table(path, aliases):
     """
     kept = 0
     rows = 0
-    with db() as conn:
-        conn.execute(
-            "CREATE TEMP TABLE tag_sort ("
-            "  name TEXT PRIMARY KEY, category INTEGER, post_count INTEGER"
-            ") WITHOUT ROWID"
-        )
-        try:
-            # Only the read happens under the export's progress bar. The build
-            # below runs well past the end of the file, and leaving the bar open
-            # over it made it look frozen just short of 100%.
-            with _export_stream(path, "Tag store: reading tags export") as (
-                handle,
-                tick,
-            ):
-                reader = csv.reader(handle)
-                header = next(reader, None)
-                if not header:
-                    raise RuntimeError("tags export is empty")
-                try:
-                    i_name = header.index("name")
-                    i_cat = header.index("category")
-                    i_count = header.index("post_count")
-                except ValueError as e:
-                    raise RuntimeError(
-                        f"unexpected tags export header {header}: {e}"
+    new_ranks = None
+    locked = False
+    try:
+        with db() as conn:
+            conn.execute(
+                "CREATE TEMP TABLE tag_sort ("
+                "  name TEXT PRIMARY KEY, category INTEGER, post_count INTEGER"
+                ") WITHOUT ROWID"
+            )
+            try:
+                # Only the read happens under the export's progress bar. The build
+                # below runs well past the end of the file, and leaving the bar open
+                # over it made it look frozen just short of 100%.
+                with _export_stream(path, "Tag store: reading tags export") as (
+                    handle,
+                    tick,
+                ):
+                    reader = csv.reader(handle)
+                    header = next(reader, None)
+                    if not header:
+                        raise RuntimeError("tags export is empty")
+                    try:
+                        i_name = header.index("name")
+                        i_cat = header.index("category")
+                        i_count = header.index("post_count")
+                    except ValueError as e:
+                        raise RuntimeError(
+                            f"unexpected tags export header {header}: {e}"
+                        )
+
+                    def _rows():
+                        nonlocal kept, rows
+                        for row in reader:
+                            rows += 1
+                            if not rows & _EXPORT_PROGRESS_MASK:
+                                tick()
+                            try:
+                                count = int(row[i_count])
+                                category = int(row[i_cat])
+                            except (ValueError, IndexError):
+                                continue
+                            if count < TAG_MIN_POST_COUNT:
+                                continue
+                            name = row[i_name].strip().lower()
+                            if not name or name in aliases:
+                                continue
+                            if not 0 <= category < len(TAG_CATEGORIES):
+                                continue  # a category we don't have a slot for
+                            kept += 1
+                            yield (name, category, count)
+
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO tag_sort (name, category, post_count) "
+                        "VALUES (?, ?, ?)",
+                        _rows(),
+                    )
+                    tick()
+
+                log.info(
+                    f"Tag store: read {rows} tag rows, {kept} kept; building chunks."
+                )
+
+                def _sorted_rows():
+                    return conn.execute(
+                        "SELECT name, category, post_count FROM tag_sort ORDER BY name"
                     )
 
-                def _rows():
-                    nonlocal kept, rows
-                    for row in reader:
-                        rows += 1
-                        if not rows & _EXPORT_PROGRESS_MASK:
-                            tick()
-                        try:
-                            count = int(row[i_count])
-                            category = int(row[i_cat])
-                        except (ValueError, IndexError):
-                            continue
-                        if count < TAG_MIN_POST_COUNT:
-                            continue
-                        name = row[i_name].strip().lower()
-                        if not name or name in aliases:
-                            continue
-                        if not 0 <= category < len(TAG_CATEGORIES):
-                            continue  # a category we don't have a slot for
-                        kept += 1
-                        yield (name, category, count)
-
-                conn.executemany(
-                    "INSERT OR REPLACE INTO tag_sort (name, category, post_count) "
-                    "VALUES (?, ?, ?)",
-                    _rows(),
+                # Post tag blobs are encoded against global ranks derived from
+                # this store, so rewriting it moves every rank. Re-encode all of
+                # them in this same transaction, and hold the codec lock from the
+                # first write to tag_chunks until the new ranks are installed, so
+                # no reader or writer can pair a blob with the wrong ranks.
+                _tag_ranks.lock.acquire()
+                locked = True
+                old_ranks = _tag_ranks.current()
+                built = _TagStore.build(conn, _sorted_rows, total_rows=kept)
+                new_ranks = _TagRanks.load(conn)
+                blob_stats = reencode_all_blobs(
+                    conn, old_ranks, new_ranks, label="Tag cache"
                 )
-                tick()
-
-            log.info(
-                f"Tag store: read {rows} tag rows, {kept} kept; building chunks."
-            )
-
-            def _sorted_rows():
-                return conn.execute(
-                    "SELECT name, category, post_count FROM tag_sort ORDER BY name"
-                )
-
-            built = _TagStore.build(conn, _sorted_rows, total_rows=kept)
-        finally:
-            conn.execute("DROP TABLE IF EXISTS temp.tag_sort")
+            finally:
+                conn.execute("DROP TABLE IF EXISTS temp.tag_sort")
+        if new_ranks is not None:
+            _tag_ranks.install(new_ranks)
+    finally:
+        if locked:
+            _tag_ranks.lock.release()
 
     _tag_store.invalidate()
+    log_blob_stats("Tag cache: re-encoded against the new ranks", blob_stats)
 
     log.info(
         f"Tag store: {rows} tag rows -> {kept} kept "

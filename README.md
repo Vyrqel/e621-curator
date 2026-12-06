@@ -5,7 +5,7 @@ opening 4,000 browser tabs — and for keeping that backlog *alive* once you've
 worked through it. Exhausted queries get rescanned in the background, new
 posts get primed for review, favorites are re-synced with your e621 account
 alongside the nightly tag-data refresh, and every post's tags are cached
-locally in a compressed binary format.
+locally in a compact binary format.
 
 > **Built with heavy AI assistance.** Most of this codebase — including the
 > compressed tag storage, the export ingest pipeline, and the autocomplete
@@ -185,7 +185,7 @@ Startup flags (combine freely with the above):
 - **History** — step backward/forward through the session's serve history.
 - **Force rescan** — the ↺ button (confirm-before-fire) triggers an immediate
   exhausted-query rescan, then favorites sync + tag backfill, then a tag-graph
-  re-ingest and dictionary retrain.
+  re-ingest and tag-cache re-reduce.
 - **Connection indicator** — live/scanning/initializing dot; the whole theme
   shifts when the server is unreachable or busy.
 - **Primed counter** — stats bar shows how many scanner-discovered new posts
@@ -236,20 +236,22 @@ All in `curator.db`:
   they're only ever read that way); `parent_id` gets its own indexed column
   because it *is* queried across posts. A missing row means "never looked"; a
   row with no parent, children or pools means "looked, post is standalone".
-- `post_tags` — per-post tag cache: a flags byte (2-bit rating: `00`=s,
-  `01`=q, `10`=e, `11`=unknown; remaining 6 bits reserved) followed by the 9
-  fixed tag categories, each a varint count plus null-terminated strings, all
-  zstd-compressed against a dictionary trained on the corpus itself.
-  **`TAG_CATEGORIES` order is load-bearing — never reorder it.**
-- `tag_dicts` — the zstd dictionaries the blobs above are compressed against,
-  keyed by **label**, not by a version counter: `dict` is current (blobs whose
-  flag byte is 1) and `dict_old` is the previous one (blobs flagged 0). At most
-  two rows ever exist. A retrain rotates `dict` to `dict_old`, writes the new
-  `dict`, rewrites every blob that decodes, then drops `dict_old` once nothing
-  references it — so this table normally holds exactly one ~248 KiB row and
-  does not grow. `dict_old` survives only when some blob failed to decode and
-  is still stranded on it, which is logged as a warning; dropping it would turn
-  a possibly-transient failure into permanent loss.
+- `post_tags` — per-post tag cache, no compression and no dictionary. Each
+  blob is a header byte (2-bit rating: `00`=s, `01`=q, `10`=e, `11`=unknown;
+  a literals flag; a format tag) followed by the post's tags as their
+  **global rank** — position in the tag store ordered by post_count, most
+  common first — sorted and delta-coded as varints. A tag the store doesn't
+  have, or whose category disagrees with it, is spelled out in a trailing
+  literals section instead, so nothing is lost. ~45 bytes per post. Full
+  layout in `config.py`. **`TAG_CATEGORIES` order is load-bearing — never
+  reorder it.**
+
+  Ranks are rebuilt in memory from `tag_chunks` at first use (~1 s, ~24 MB)
+  and move whenever a tag ingest rewrites the store, so the ingest re-encodes
+  every blob in the same transaction. Anything that reads and decodes, or
+  encodes and writes, a blob must hold `_tag_ranks.lock` across both halves.
+  A database from before this format is converted at startup and its old
+  `tag_dicts` table dropped.
 - `tag_graph` — single row holding e621's tag alias and tag implication
   tables, pruned to the tags this database actually references and stored as
   two zstd blobs. Posts keep only their most specific tags; the implied ones
@@ -266,9 +268,8 @@ All in `curator.db`:
   chunk carries `max_post_count` so a
   prefix walk can visit chunks in descending ceiling order and stop once the
   running 12th-best beats every remaining chunk — exact results, but a
-  single-character fragment stays in the low milliseconds cold. `tag_store`'s
-  dictionary is **not** `tag_dicts`: different codec, different schedule,
-  and dropping either breaks a different thing.
+  single-character fragment stays in the low milliseconds cold. The
+  `post_tags` ranks are derived from these chunks too.
 - `db_exports` — one row per tracked e621 export, holding the upstream
   SHA-256, size, and timestamp last ingested.
 - `app_meta` — key/value slots for cross-run state too small to deserve a
@@ -306,7 +307,7 @@ tag cache, not your e621-side favorites.)
   left alone.
 - `POST /api/force_rescan` — same as the ↺ button: clears the page-1 cache,
   runs an exhausted-query scan, then the maintenance chain, then a full tag-data
-  rebuild (graph re-ingest + dictionary retrain). The tag-cache *refresh* is
+  rebuild (graph re-ingest + tag-cache re-reduce). The tag-cache *refresh* is
   deliberately not part of it — that's `--refresh-tags` only.
 
 ## Tags are stored minimal
@@ -371,12 +372,12 @@ These exit without starting the server:
 
 - `--rebuild-tag-data` — re-ingest the tags/alias/implication exports (if
   e621 has published newer ones), then
-  retrain the zstd dictionary and rewrite every tag blob against it, with full
+  re-reduce every cached tag blob against the current graph, with full
   logs. Reach for this when the graph looks wrong or after a batch of tag edits
   land upstream.
 
-  The two halves are deliberately not separately runnable: the retrain
-  re-reduces tags against the current implication graph, so doing it before a
+  The two halves are deliberately not separately runnable: the re-reduce
+  runs tags against the current implication graph, so doing it before a
   refresh just means doing it again afterwards. The graph download is the only
   part that touches the network, and it is skipped when the stored exports
   already match e621's latest (they're published about once a day); the
@@ -400,9 +401,6 @@ These exit without starting the server:
   `--rebuild-tag-data` and `--refresh-tags`; this is the manual handle for
   everything else. Never runs while the server is up, which is why a migration
   that frees a lot of space doesn't shrink the file until later.
-
-The `post_tags` dictionary is trained on the **whole** corpus — every blob that
-decodes is a sample. There is no sampling knob.
 
 Long-running maintenance draws a tqdm progress bar. Two details, both
 deliberate: a resumed sweep opens at its true position rather than zero, and
