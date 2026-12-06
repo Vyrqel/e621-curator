@@ -2,14 +2,11 @@ import bisect
 import threading
 import time
 
-import zstandard as zstd
 from tqdm import tqdm
 
 from .config import (
-    _BLOB_FMT_V3,
     POSTS_PER_PAGE,
     TQDM_STEADY,
-    ZSTD_LEVEL,
 )
 from .database import db, run_vacuum
 from .e6api import _fetch_post_by_id
@@ -26,13 +23,7 @@ from .posts import (
     set_refresh_progress,
 )
 from .runtime import log
-from .tagcodec import (
-    _decode_raw_v3,
-    _decompress_blob,
-    _encode_raw_v3,
-    _tag_dicts,
-    train_best_dict,
-)
+from .tagcodec import _tag_ranks, log_blob_stats, reencode_all_blobs
 from .taggraph import _tag_graph, refresh_tag_graph
 
 
@@ -500,153 +491,30 @@ def resume_interrupted_refresh(cancel=False):
     return True
 
 
-def retrain_tag_dict():
-    """Train a fresh zstd dictionary from the corpus and rewrite every blob.
+def reencode_tag_cache():
+    """Re-reduce every cached post against the current tag graph and rewrite
+    its blob.
 
-    Flow: read all blobs -> decompress to raw payloads -> train new dict ->
-    (one transaction) rotate 'dict' to 'dict_old' + commit new 'dict' +
-    rewrite all successfully-decoded blobs to the v3 wrapper flagged current
-    -> drop 'dict_old' once nothing references it any more.
+    A graph refresh can make more of a post's tags redundant (new implication)
+    or rename them (new alias); this applies that to blobs written before it.
+    The ranks themselves don't change here — the tag ingest already keeps every
+    blob in step with them — so this is purely the reduce() pass. One
+    transaction under the codec lock; an undecodable blob is dropped and left
+    for the backfill to refetch.
 
-    The manager lock is held for the whole operation, so a concurrent
-    set_post_tag_cache can't compress against a dictionary that's about to
-    be dropped; it just blocks for the few seconds this takes. The rewrite
-    is a single transaction — a crash mid-way rolls back to the old blobs
-    and old dict, both fully intact (each blob's own flag byte makes any
-    committed state self-describing regardless).
-
-    Trains on every successfully-decoded blob's payload and rewrites all of
-    them against the new dictionary.
-
-    Returns stats dict, or None if there was nothing to do.
+    Returns a stats dict, or None if there was nothing cached.
     """
-    with _tag_dicts.lock:
+    with _tag_ranks.lock:
+        ranks = _tag_ranks.current()
         with db() as conn:
-            rows = conn.execute(
-                "SELECT post_id, tags_blob, cached_at FROM post_tags"
-            ).fetchall()
-        if not rows:
-            log.info("Post tag cache retrain: no cached tags, skipping.")
-            return None
-
-        # Decode fully (not just decompress) since retrain is a full rewrite
-        # anyway. Tags are also re-reduced against the current implication
-        # graph, so a graph refresh shrinks old blobs too.
-        payloads = {}
-        errors = 0
-        for r in tqdm(
-            rows,
-            desc="Post tag cache retrain: decoding blobs",
-            unit="blob",
-            leave=False,
-            **TQDM_STEADY,
-        ):
-            blob = bytes(r["tags_blob"])
-            try:
-                tags_dict, rating = _decode_raw_v3(_decompress_blob(blob))
-                tags_dict = _tag_graph.reduce(tags_dict)
-                payloads[r["post_id"]] = (
-                    _encode_raw_v3(tags_dict, rating),
-                    r["cached_at"],
-                )
-            except Exception as e:
-                errors += 1
-                log.warning(
-                    f"Post tag cache retrain: undecodable blob for post {r['post_id']}: {e}"
-                )
-        if errors:
-            log.warning(
-                f"Post tag cache retrain: skipped {errors} undecodable blob(s) — they stay "
-                f"on whatever dict they already referenced."
+            stats = reencode_all_blobs(
+                conn, ranks, ranks, transform=_tag_graph.reduce, label="Tag cache re-reduce"
             )
-        if not payloads:
-            return None
-
-        samples = [p for p, _ in payloads.values()]
-
-        t0 = time.time()
-        new_dict = train_best_dict(samples, "Post tag cache retrain")
-        log.info(f"Post tag cache retrain: dictionary step took {time.time() - t0:.1f}s.")
-
-        cctx = zstd.ZstdCompressor(level=ZSTD_LEVEL, dict_data=new_dict)
-        prefix = bytes([_BLOB_FMT_V3, 1])  # every rewritten blob is "current"
-
-        rewritten = [
-            (prefix + cctx.compress(raw), post_id)
-            for post_id, (raw, _cached_at) in tqdm(
-                payloads.items(),
-                desc="Post tag cache retrain: recompressing blobs",
-                unit="blob",
-                leave=False,
-                **TQDM_STEADY,
-            )
-        ]
-
-        with db() as conn:
-            if new_dict is not None:
-                # Rotate: whatever was 'dict' becomes 'dict_old'. Any prior
-                # 'dict_old' is dropped unconditionally here — safe because
-                # every blob was either successfully decoded above (and is
-                # about to be rewritten fresh against the new dict, below)
-                # or failed to decode at all, meaning its zstd frame itself
-                # is unreadable and no surviving dictionary would have
-                # helped it anyway. So nothing can still depend on the
-                # dictionary that was 'dict_old' before this call.
-                conn.execute("DELETE FROM tag_dicts WHERE label = 'dict_old'")
-                conn.execute(
-                    "UPDATE tag_dicts SET label = 'dict_old' WHERE label = 'dict'"
-                )
-                conn.execute(
-                    "INSERT INTO tag_dicts (label, dict_blob, trained_on, created_at) "
-                    "VALUES ('dict', ?, ?, ?)",
-                    (new_dict.as_bytes(), len(samples), int(time.time())),
-                )
-            conn.executemany(
-                "UPDATE post_tags SET tags_blob = ? WHERE post_id = ?",
-                rewritten,
-            )
-
-            # Anything that failed to decode above was left untouched, so it
-            # still carries whatever flag/dict it already had — which, after
-            # the rotation above, now points at 'dict_old'. Only drop
-            # 'dict_old' if nothing still references it (flag byte 0).
-            stranded = errors > 0 and new_dict is not None
-            if stranded:
-                log.warning(
-                    f"Post tag cache retrain: kept 'dict_old' — {errors} blob(s) could not "
-                    f"be rewritten and still reference it. It stays until those "
-                    f"blobs are refreshed or force-rewritten."
-                )
-            elif new_dict is not None:
-                pruned = conn.execute(
-                    "DELETE FROM tag_dicts WHERE label = 'dict_old'"
-                ).rowcount
-                if pruned:
-                    log.info("Post tag cache retrain: dropped unreferenced 'dict_old'.")
-
-        # Force the manager to reload committed state on next use.
-        _tag_dicts._loaded = False
-
-        # Compared against the uncompressed payloads, like the tag store's
-        # log line. The dictionary is part of the storage cost, so it counts
-        # on the compressed side.
-        raw_bytes = sum(len(raw) for raw, _ in payloads.values())
-        new_dict_bytes = len(new_dict.as_bytes()) if new_dict else 0
-        new_bytes = sum(len(b) for b, _ in rewritten) + new_dict_bytes
-        n = len(rewritten)
-        stats = {
-            "posts": n,
-            "raw_avg": raw_bytes / n,
-            "new_avg": new_bytes / n,
-        }
-        log.info(
-            f"Post tag cache retrain: rewrote {n} blob(s). "
-            f"Avg bytes/post: {stats['raw_avg']:.1f} -> {stats['new_avg']:.1f} "
-            f"({(1 - new_bytes / raw_bytes) * 100:.1f}% saved, "
-            f"total {raw_bytes} -> {new_bytes} bytes incl. "
-            f"{new_dict_bytes}-byte dictionary)."
-        )
-        return stats
+    if not stats["posts"] and not stats["dropped"]:
+        log.info("Tag cache re-reduce: no cached tags, skipping.")
+        return None
+    log_blob_stats("Tag cache re-reduce", stats)
+    return stats
 
 
 # The tag backfill no longer runs on its own timer — it is the second half of
@@ -692,9 +560,9 @@ def retrain_tag_dict():
 
 
 def rebuild_tag_data(allow_download=True):
-    """Re-ingest the tag exports, then retrain the dictionary — in that order.
+    """Re-ingest the tag exports, then re-reduce the tag cache — in that order.
 
-    These two always belong together: retrain re-reduces every blob against
+    These two always belong together: the re-reduce runs every blob against
     the current implication graph, so running it before a graph refresh just
     means doing it again afterwards. Bundled here so the CLI flag and the
     force-rescan route share one definition of "in that order".
@@ -707,20 +575,18 @@ def rebuild_tag_data(allow_download=True):
 
     The graph refresh is not forced: e621 only publishes the exports about
     once a day, so when the manifest's checksums match what is already stored
-    the download/ingest is skipped and only the retrain runs.
+    the download/ingest is skipped and only the re-reduce runs.
 
-    Returns {"graph": <graph result or None>, "dict": <retrain stats or None>}.
+    Returns {"graph": <graph result or None>, "cache": <re-reduce stats or None>}.
     A None graph means the exports were already current or could not be
-    obtained; a None dict means there was nothing cached to rewrite. Neither
-    is an error, and the retrain runs either way — it still re-reduces
-    against whatever graph is currently stored.
+    obtained; a None cache means there was nothing cached to rewrite. Neither
+    is an error, and the re-reduce runs either way — against whatever graph
+    is currently stored.
     """
     graph = refresh_tag_graph(force=False, allow_download=allow_download)
-    stats = retrain_tag_dict()
-    if stats is None:
-        log.info("Post tag cache retrain: nothing to do.")
+    stats = reencode_tag_cache()
     # Both halves have finished churning — the tags table was rewritten
     # wholesale and every blob in post_tags was replaced. This is the point
     # with the most free space to reclaim.
     run_vacuum()
-    return {"graph": graph, "dict": stats}
+    return {"graph": graph, "cache": stats}

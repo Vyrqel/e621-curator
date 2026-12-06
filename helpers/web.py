@@ -39,7 +39,7 @@ from .store import (
     take_abandoned_reservation,
 )
 from .tagcache import rebuild_tag_data
-from .tagcodec import decode_tags
+from .tagcodec import _tag_ranks, decode_tags
 from .taggraph import _tag_graph, _tag_store
 from .userfiles import (
     append_to_additions_file,
@@ -316,20 +316,21 @@ def _build_review_list(override_tags=None):
         return {"ids": [], "uncached": 0}
 
     placeholders = ",".join("?" for _ in seen_ordered)
-    with db() as conn:
-        rows = conn.execute(
-            f"SELECT post_id, tags_blob FROM post_tags "
-            f"WHERE post_id IN ({placeholders})",
-            seen_ordered,
-        ).fetchall()
-
     cache_map = {}
-    for row in rows:
-        try:
-            tags_dict, rating = decode_tags(bytes(row["tags_blob"]))
-        except Exception:
-            continue
-        cache_map[row["post_id"]] = (tags_dict, rating)
+    # Read and decode under one lock hold; see _TagRankManager.
+    with _tag_ranks.lock:
+        with db() as conn:
+            rows = conn.execute(
+                f"SELECT post_id, tags_blob FROM post_tags "
+                f"WHERE post_id IN ({placeholders})",
+                seen_ordered,
+            ).fetchall()
+        for row in rows:
+            try:
+                tags_dict, rating = decode_tags(bytes(row["tags_blob"]))
+            except Exception:
+                continue
+            cache_map[row["post_id"]] = (tags_dict, rating)
 
     # Pre-fetch favorite IDs if the override query uses fav: terms
     # so we don't hit the DB once per post in the matching loop.
@@ -797,7 +798,7 @@ def api_ping():
 @app.route("/api/force_rescan", methods=["POST"])
 def api_force_rescan():
     """Clear page1 cache, trigger a scan pass, re-prune the tag graph, and
-    retrain the dictionary.
+    re-reduce the tag cache.
 
     The full tag-cache refresh is deliberately NOT part of this — it's the
     heaviest API sweep in the app and is only reachable via
@@ -816,11 +817,11 @@ def api_force_rescan():
         try:
             rebuild_tag_data()
         except Exception as e:
-            log.error(f"Force rescan tag graph/dict error: {e}")
+            log.error(f"Force rescan tag graph/re-reduce error: {e}")
 
     threading.Thread(target=_do_scan, daemon=True).start()
     return jsonify({
         "ok": True,
-        "message": "Rescan + tag graph + dict retrain started.",
+        "message": "Rescan + tag graph + tag cache re-reduce started.",
         "cleared": cleared,
     })

@@ -4,7 +4,7 @@ import time
 from .database import db
 from .e6api import _fetch_post_by_id, e621_unfavorite, fetch_posts
 from .runtime import log
-from .tagcodec import decode_tags, encode_tags
+from .tagcodec import _tag_ranks, decode_tags, encode_tags
 from .taggraph import _tag_graph
 
 
@@ -35,14 +35,17 @@ def set_post_tag_cache(post_id, tags_dict, rating):
     graph is empty this is a passthrough, so the stored set is unchanged.
     """
     tags_dict = _tag_graph.reduce(tags_dict)
-    blob = encode_tags(tags_dict, rating)
-    with db() as conn:
-        conn.execute(
-            """INSERT OR REPLACE INTO post_tags
-               (post_id, tags_blob, cached_at)
-               VALUES (?, ?, ?)""",
-            (post_id, blob, int(time.time())),
-        )
+    # Encode and write under one lock hold, so a tag ingest can't re-rank
+    # the store between the two (see _TagRankManager).
+    with _tag_ranks.lock:
+        blob = encode_tags(tags_dict, rating)
+        with db() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO post_tags
+                   (post_id, tags_blob, cached_at)
+                   VALUES (?, ?, ?)""",
+                (post_id, blob, int(time.time())),
+            )
 
 
 # ---------- Post relationships (parents, children, pools) ----------
@@ -332,24 +335,26 @@ def find_seen_posts_with_tag(tag):
     row can't be checked and are counted instead.
     """
     tag = _tag_graph.canonical(tag.strip().lower())
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT s.post_id, t.tags_blob FROM seen s "
-            "LEFT JOIN post_tags t ON t.post_id = s.post_id"
-        ).fetchall()
     matches, uncached = [], 0
-    for row in rows:
-        if row["tags_blob"] is None:
-            uncached += 1
-            continue
-        try:
-            tags_dict, _ = decode_tags(bytes(row["tags_blob"]))
-        except Exception:
-            uncached += 1
-            continue
-        flat = {t.lower() for ts in tags_dict.values() for t in ts}
-        if tag in _tag_graph.expand(flat):
-            matches.append(row["post_id"])
+    # Read and decode under one lock hold; see _TagRankManager.
+    with _tag_ranks.lock:
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT s.post_id, t.tags_blob FROM seen s "
+                "LEFT JOIN post_tags t ON t.post_id = s.post_id"
+            ).fetchall()
+        for row in rows:
+            if row["tags_blob"] is None:
+                uncached += 1
+                continue
+            try:
+                tags_dict, _ = decode_tags(bytes(row["tags_blob"]))
+            except Exception:
+                uncached += 1
+                continue
+            flat = {t.lower() for ts in tags_dict.values() for t in ts}
+            if tag in _tag_graph.expand(flat):
+                matches.append(row["post_id"])
     return matches, uncached
 
 
@@ -479,8 +484,8 @@ def clear_refresh_progress():
         conn.execute("DELETE FROM refresh_progress WHERE id = 1")
 
 
-# Shared tqdm settings for the per-item bars (rescan, export diff, dict
-# retrain, downloads). tqdm's default `miniters=None` turns on
+# Shared tqdm settings for the per-item bars (rescan, export diff, tag-cache
+# re-encode, downloads). tqdm's default `miniters=None` turns on
 # dynamic_miniters: after each repaint it sets miniters to however many units
 # went by since the last one, so a fast loop teaches it to skip ever-larger
 # chunks and the bar lurches instead of moving. Pinning miniters=1 disables
