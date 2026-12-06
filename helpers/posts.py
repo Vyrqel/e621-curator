@@ -4,6 +4,7 @@ import time
 from .database import db
 from .e6api import _fetch_post_by_id, e621_unfavorite, fetch_posts
 from .runtime import log
+from .tagchunks import cached_ids, delete_blobs, load_blobs, put_blobs
 from .tagcodec import _tag_ranks, decode_tags, encode_tags
 from .taggraph import _tag_graph
 
@@ -40,12 +41,7 @@ def set_post_tag_cache(post_id, tags_dict, rating):
     with _tag_ranks.lock:
         blob = encode_tags(tags_dict, rating)
         with db() as conn:
-            conn.execute(
-                """INSERT OR REPLACE INTO post_tags
-                   (post_id, tags_blob, cached_at)
-                   VALUES (?, ?, ?)""",
-                (post_id, blob, int(time.time())),
-            )
+            put_blobs(conn, {post_id: blob})
 
 
 # ---------- Post relationships (parents, children, pools) ----------
@@ -263,17 +259,10 @@ def get_uncached_post_ids():
     """
     with db() as conn:
         rows = conn.execute(
-            """
-            SELECT post_id FROM (
-                SELECT post_id FROM seen
-                UNION
-                SELECT post_id FROM favorites
-            )
-            WHERE post_id NOT IN (SELECT post_id FROM post_tags)
-            ORDER BY post_id
-            """
+            "SELECT post_id FROM seen UNION SELECT post_id FROM favorites"
         ).fetchall()
-    return [r["post_id"] for r in rows]
+        cached = cached_ids(conn)
+    return sorted({r["post_id"] for r in rows} - cached)
 
 
 def _fetch_posts_by_ids(ids):
@@ -320,10 +309,11 @@ def purge_post(post_id):
     Wipes it from seen-history, favorites, and the tag cache so it can't
     resurface as a dead reference in review mode or override filtering.
     """
-    with db() as conn:
+    # The chunk rewrite in delete_blobs must not race another chunk writer.
+    with _tag_ranks.lock, db() as conn:
         conn.execute("DELETE FROM seen WHERE post_id = ?", (post_id,))
         conn.execute("DELETE FROM favorites WHERE post_id = ?", (post_id,))
-        conn.execute("DELETE FROM post_tags WHERE post_id = ?", (post_id,))
+        delete_blobs(conn, [post_id])
         conn.execute("DELETE FROM post_relations WHERE post_id = ?", (post_id,))
 
 
@@ -339,22 +329,21 @@ def find_seen_posts_with_tag(tag):
     # Read and decode under one lock hold; see _TagRankManager.
     with _tag_ranks.lock:
         with db() as conn:
-            rows = conn.execute(
-                "SELECT s.post_id, t.tags_blob FROM seen s "
-                "LEFT JOIN post_tags t ON t.post_id = s.post_id"
-            ).fetchall()
-        for row in rows:
-            if row["tags_blob"] is None:
+            seen_ids = [r["post_id"] for r in conn.execute("SELECT post_id FROM seen")]
+            blobs = load_blobs(conn)
+        for post_id in seen_ids:
+            blob = blobs.get(post_id)
+            if blob is None:
                 uncached += 1
                 continue
             try:
-                tags_dict, _ = decode_tags(bytes(row["tags_blob"]))
+                tags_dict, _ = decode_tags(blob)
             except Exception:
                 uncached += 1
                 continue
             flat = {t.lower() for ts in tags_dict.values() for t in ts}
             if tag in _tag_graph.expand(flat):
-                matches.append(row["post_id"])
+                matches.append(post_id)
     return matches, uncached
 
 
@@ -366,7 +355,9 @@ def purge_seen_posts(post_ids):
     filtering keeps working on it. Returns the number of seen rows removed.
     """
     removed = 0
-    with db() as conn:
+    uncache = []
+    # The chunk rewrite in delete_blobs must not race another chunk writer.
+    with _tag_ranks.lock, db() as conn:
         for pid in post_ids:
             removed += conn.execute(
                 "DELETE FROM seen WHERE post_id = ?", (pid,)
@@ -374,10 +365,11 @@ def purge_seen_posts(post_ids):
             if conn.execute(
                 "SELECT 1 FROM favorites WHERE post_id = ?", (pid,)
             ).fetchone() is None:
-                conn.execute("DELETE FROM post_tags WHERE post_id = ?", (pid,))
+                uncache.append(pid)
                 conn.execute(
                     "DELETE FROM post_relations WHERE post_id = ?", (pid,)
                 )
+        delete_blobs(conn, uncache)
     return removed
 
 

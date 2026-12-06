@@ -33,7 +33,7 @@ RESCAN_BATCH_TAGS = (
 )
 
 # Tag-cache backfill: fetch tags for locally-referenced posts (seen/favorites)
-# that have no entry in post_tags. Missing entries mostly come from posts seen
+# that have no cached tags. Missing entries mostly come from posts seen
 # before the tag cache existed, and from favorites synced off e621 (which only
 # carry post_id + favorited_at). New browsing self-caches via
 # cache_post_from_response, so this only ever has real work on the historical
@@ -155,6 +155,13 @@ DICT_HOLDOUT_FRACTION = 0.2
 _BLOB_FMT_MASK = 0xC0  # header bits 6-7: blob format
 _BLOB_FMT_V4 = 0x40
 _BLOB_HAS_LITERALS = 0x04
+
+# Tag cache chunk ceiling, compressed bytes (see tagchunks.py). Sized so one
+# chunk fills one 4096-byte SQLite page without spilling to an overflow page:
+# a table leaf cell holds at most page_size - 35 bytes of record before it
+# spills, and the record header and first_post take a few of those. Revisit
+# if the database page size ever changes.
+TAG_CACHE_CHUNK_BYTES = 4000
 
 # 2-bit rating codes. NEVER renumber — these are baked into stored blobs.
 _RATING_BITS = {"s": 0b00, "q": 0b01, "e": 0b10}

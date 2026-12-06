@@ -236,22 +236,31 @@ All in `curator.db`:
   they're only ever read that way); `parent_id` gets its own indexed column
   because it *is* queried across posts. A missing row means "never looked"; a
   row with no parent, children or pools means "looked, post is standalone".
-- `post_tags` — per-post tag cache, no compression and no dictionary. Each
-  blob is a header byte (2-bit rating: `00`=s, `01`=q, `10`=e, `11`=unknown;
-  a literals flag; a format tag) followed by the post's tags as their
-  **global rank** — position in the tag store ordered by post_count, most
-  common first — sorted and delta-coded as varints. A tag the store doesn't
-  have, or whose category disagrees with it, is spelled out in a trailing
-  literals section instead, so nothing is lost. ~45 bytes per post. Full
-  layout in `config.py`. **`TAG_CATEGORIES` order is load-bearing — never
-  reorder it.**
+- `post_tag_chunks` — the per-post tag cache. Each post's tags are a small
+  blob: a header byte (2-bit rating: `00`=s, `01`=q, `10`=e, `11`=unknown;
+  a literals flag; a format tag) followed by its tags as their **global
+  rank** — position in the tag store ordered by post_count, most common
+  first — sorted and delta-coded as varints. A tag the store doesn't have,
+  or whose category disagrees with it, is spelled out in a trailing literals
+  section instead, so nothing is lost. Layout in `config.py`.
+  **`TAG_CATEGORIES` order is load-bearing — never reorder it.**
+
+  Those blobs are packed in post-ID order, ~100 posts to a row, and each row
+  is zstd-compressed and kept under one SQLite page (`TAG_CACHE_CHUNK_BYTES`)
+  so nothing spills to an overflow page. A row is keyed by its lowest post
+  ID; a write rewrites the one chunk holding the post and splits it if it
+  overflows, and every tag ingest repacks the whole table full. About 42
+  bytes per post on disk, against ~147 for the old one-row-per-post table
+  with its dictionary and index. All access goes through `tagchunks.py`.
+  This is storage order only: review mode's view order comes from `seen`.
 
   Ranks are rebuilt in memory from `tag_chunks` at first use (~1 s, ~24 MB)
   and move whenever a tag ingest rewrites the store, so the ingest re-encodes
-  every blob in the same transaction. Anything that reads and decodes, or
-  encodes and writes, a blob must hold `_tag_ranks.lock` across both halves.
-  A database from before this format is converted at startup and its old
-  `tag_dicts` table dropped.
+  every post in the same transaction. Anything that reads and decodes, or
+  encodes and writes, the cache must hold `_tag_ranks.lock` across both
+  halves; chunk writers need it anyway, since a write is a read-modify-write
+  of the whole chunk. An older one-row-per-post `post_tags` table (either
+  blob format) is converted at startup and dropped along with `tag_dicts`.
 - `tag_graph` — single row holding e621's tag alias and tag implication
   tables, pruned to the tags this database actually references and stored as
   two zstd blobs. Posts keep only their most specific tags; the implied ones
@@ -269,7 +278,7 @@ All in `curator.db`:
   prefix walk can visit chunks in descending ceiling order and stop once the
   running 12th-best beats every remaining chunk — exact results, but a
   single-character fragment stays in the low milliseconds cold. The
-  `post_tags` ranks are derived from these chunks too.
+  tag cache's ranks are derived from these chunks too.
 - `db_exports` — one row per tracked e621 export, holding the upstream
   SHA-256, size, and timestamp last ingested.
 - `app_meta` — key/value slots for cross-run state too small to deserve a

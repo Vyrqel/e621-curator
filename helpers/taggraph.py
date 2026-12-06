@@ -48,10 +48,9 @@ from .tagcodec import (
     _put_varint,
     _TagRanks,
     _tag_ranks,
-    log_blob_stats,
-    reencode_all_blobs,
     train_best_dict,
 )
+from .tagchunks import log_blob_stats, reencode_all_blobs
 
 
 class _TagGraph:

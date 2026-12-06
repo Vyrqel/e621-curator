@@ -23,7 +23,8 @@ from .posts import (
     set_refresh_progress,
 )
 from .runtime import log
-from .tagcodec import _tag_ranks, log_blob_stats, reencode_all_blobs
+from .tagchunks import log_blob_stats, reencode_all_blobs
+from .tagcodec import _tag_ranks
 from .taggraph import _tag_graph, refresh_tag_graph
 
 

@@ -12,6 +12,7 @@ else lives in the helpers/ package:
 
     helpers/config.py       constants, paths and tunables
     helpers/tagcodec.py     tag-blob codec (global-rank varints) and rank table
+    helpers/tagchunks.py    post tag cache storage: blobs packed into zstd chunks
     helpers/runtime.py      credentials, logging, the Flask app and logger
     helpers/database.py     schema, migrations, connection helper, VACUUM
     helpers/userfiles.py    queries.txt / blacklist.txt / the additions files

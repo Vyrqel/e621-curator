@@ -72,14 +72,16 @@ CREATE TABLE IF NOT EXISTS refresh_progress (
     updated_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS post_tags (
-    post_id INTEGER PRIMARY KEY,
-    tags_blob BLOB NOT NULL,       -- global-rank encoding (see encode_tags/decode_tags)
-    cached_at INTEGER NOT NULL
+-- The post tag cache: runs of posts' v4 tag blobs packed into zstd chunks of
+-- about one page each. Layout, sizing and locking rules in tagchunks.py.
+-- Replaced a one-row-per-post post_tags table (migrated at startup).
+CREATE TABLE IF NOT EXISTS post_tag_chunks (
+    first_post INTEGER PRIMARY KEY,  -- lowest post_id in the chunk; lookup key
+    blob BLOB NOT NULL               -- format byte + zstd frame of the payload
 );
 
 -- Post relationships: parent/child links and pool membership, kept apart
--- from post_tags because they answer a different question and change on a
+-- from the tag cache because they answer a different question and change on a
 -- different schedule. One row per post; absence of a row means "never
 -- looked", while a row with parent_id NULL, no children and no pools means
 -- "looked, and the post is standalone".
@@ -148,7 +150,7 @@ CREATE TABLE IF NOT EXISTS tag_chunks (
 
 -- Single row: the dictionary the chunks were compressed against, plus totals.
 -- Rewritten wholesale on every tag ingest, so there is no old-dictionary
--- rotation to manage. The post_tags blobs are encoded against ranks derived
+-- rotation to manage. The tag cache blobs are encoded against ranks derived
 -- from these chunks, which is why the ingest re-encodes them too.
 CREATE TABLE IF NOT EXISTS tag_store (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -190,14 +192,6 @@ def _migrate_schema(conn):
         if column not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             log.info(f"Schema: added {table}.{column}.")
-
-    # Never read by anything; it only cost ~13 bytes per cached post.
-    if conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'index' "
-        "AND name = 'idx_post_tags_cached_at'"
-    ).fetchone():
-        conn.execute("DROP INDEX idx_post_tags_cached_at")
-        log.info("Schema: dropped unused idx_post_tags_cached_at.")
 
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(tag_chunks)")}
     if cols and cols != _TAG_CHUNK_COLUMNS:
@@ -250,8 +244,8 @@ def run_vacuum():
     the elapsed time is logged on every run so drift is visible.
 
     Runs after the operations that actually churn pages — a full tag data
-    ingest rewrites the tags table wholesale and re-encodes every blob in
-    post_tags, both of which leave a lot of free space behind.
+    ingest rewrites the tags table wholesale and repacks every tag cache
+    chunk, both of which leave a lot of free space behind.
 
     The lock is advisory and non-blocking: if a vacuum is already running,
     a second caller skips rather than queueing up behind it.
@@ -297,10 +291,10 @@ def init_db():
         _migrate_schema(conn)
 
     from .store import purge_damaging_query_data
-    from .tagcodec import migrate_v3_blobs
+    from .tagchunks import migrate_tag_cache
 
     purge_damaging_query_data()
-    migrate_v3_blobs()
+    migrate_tag_cache()
 
 
 # ---------- File loaders ----------

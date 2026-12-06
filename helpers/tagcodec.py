@@ -22,7 +22,7 @@ from .config import (
     TQDM_STEADY,
     ZSTD_LEVEL,
 )
-from .database import db, run_vacuum
+from .database import db
 from .runtime import log
 
 
@@ -157,13 +157,17 @@ class _TagRanks:
 class _TagRankManager:
     """Owns the live _TagRanks and the lock that keeps blobs and ranks in step.
 
-    Every blob in post_tags is encoded against exactly the ranks of the
-    committed tag store. Anything that reads blobs and decodes them, or
-    encodes and writes them, must hold `lock` across BOTH the database access
-    and the codec call — otherwise a tag ingest could commit re-encoded blobs
-    between the two and the stale side would silently decode to the wrong
-    tags. The ingest holds the same lock from its first write to tag_chunks
-    until the new ranks are installed.
+    Every cached tag blob (see tagchunks.py) is encoded against exactly the
+    ranks of the committed tag store. Anything that reads blobs and decodes
+    them, or encodes and writes them, must hold `lock` across BOTH the
+    database access and the codec call — otherwise a tag ingest could commit
+    re-encoded blobs between the two and the stale side would silently decode
+    to the wrong tags. The ingest holds the same lock from its first write to
+    tag_chunks until the new ranks are installed.
+
+    The same lock also serializes writes to post_tag_chunks, which are
+    read-modify-write of a whole chunk: two unserialized writers to one chunk
+    would lose one of the updates.
     """
 
     def __init__(self):
@@ -264,153 +268,6 @@ def decode_tags(blob):
     """Decode a stored blob to (tags_dict, rating). Caller holds
     _tag_ranks.lock across this and the read that fetched the blob."""
     return _decode_v4(bytes(blob), _tag_ranks.current())
-
-
-def _plain_size(tags_dict):
-    """Bytes the tags would take as plain strings: a flags byte, then per
-    category a varint count and NUL-terminated names. The baseline the
-    savings figure is quoted against (the uncompressed v3 payload)."""
-    size = 1
-    for cat in TAG_CATEGORIES:
-        tags = tags_dict.get(cat) or []
-        size += len(_put_varint(len(tags)))
-        size += sum(len(t.encode("utf-8")) + 1 for t in tags)
-    return size
-
-
-def log_blob_stats(label, stats):
-    """One log line in the same shape as the tag store's: average bytes per
-    post as plain strings vs. as stored, and the percentage saved."""
-    n = stats["posts"]
-    if not n:
-        return
-    raw, new = stats["raw_bytes"], stats["bytes_after"]
-    log.info(
-        f"{label}: {n} blob(s). Avg bytes/post: {raw / n:.1f} -> {new / n:.1f} "
-        f"({(1 - new / raw) * 100:.1f}% saved vs plain strings, "
-        f"total {raw} -> {new} bytes; was {stats['bytes_before']} stored)"
-        + (f"; dropped {stats['dropped']} undecodable" if stats["dropped"] else "")
-        + "."
-    )
-
-
-def reencode_all_blobs(conn, old_ranks, new_ranks, transform=None, label="Tag cache"):
-    """Rewrite every post_tags blob from `old_ranks` to `new_ranks` on `conn`.
-
-    `transform`, if given, maps each decoded tags_dict before re-encoding.
-    A blob that won't decode is deleted: the tag cache is a cache, and the
-    backfill refetches any referenced post that has no row. Leaving it would
-    only let it decode to garbage once the ranks move under it.
-
-    Caller holds _tag_ranks.lock and commits. Returns a stats dict for
-    log_blob_stats: posts, dropped, bytes_before, bytes_after, raw_bytes.
-    """
-    rows = conn.execute("SELECT post_id, tags_blob FROM post_tags").fetchall()
-    updates, dead = [], []
-    old_bytes = new_bytes = raw_bytes = 0
-    for r in tqdm(
-        rows, desc=f"{label}: re-encoding blobs", unit="blob", leave=False, **TQDM_STEADY
-    ):
-        blob = bytes(r["tags_blob"])
-        old_bytes += len(blob)
-        try:
-            tags_dict, rating = _decode_v4(blob, old_ranks)
-            if transform is not None:
-                tags_dict = transform(tags_dict)
-            new = _encode_v4(tags_dict, rating, new_ranks)
-        except Exception as e:
-            log.warning(f"{label}: dropping undecodable blob for post {r['post_id']}: {e}")
-            dead.append((r["post_id"],))
-            continue
-        new_bytes += len(new)
-        raw_bytes += _plain_size(tags_dict)
-        if new != blob:
-            updates.append((new, r["post_id"]))
-    conn.executemany("UPDATE post_tags SET tags_blob = ? WHERE post_id = ?", updates)
-    conn.executemany("DELETE FROM post_tags WHERE post_id = ?", dead)
-    return {
-        "posts": len(rows) - len(dead),
-        "dropped": len(dead),
-        "bytes_before": old_bytes,
-        "bytes_after": new_bytes,
-        "raw_bytes": raw_bytes,
-    }
-
-
-# ---------- Legacy v3 migration ----------
-# v3 blobs were: 0x03 marker, 1-byte dict flag (1 = 'dict', 0 = 'dict_old'
-# in the now-dropped tag_dicts table), then a zstd frame of: flags byte,
-# then per category a varint count and NUL-terminated names. Kept only to
-# convert databases written before v4; delete once none remain.
-
-
-def _decode_raw_v3(raw):
-    rating = _BITS_RATING[raw[0] & _RATING_MASK]
-    pos = 1
-    tags_dict = {}
-    for cat in TAG_CATEGORIES:
-        count, pos = _get_varint(raw, pos)
-        tags = []
-        for _ in range(count):
-            end = raw.index(b"\x00", pos)
-            tags.append(raw[pos:end].decode("utf-8"))
-            pos = end + 1
-        tags_dict[cat] = tags
-    return tags_dict, rating
-
-
-def migrate_v3_blobs():
-    """Convert any v3 blobs to v4 and drop tag_dicts. Idempotent; a no-op
-    once tag_dicts is gone."""
-    with _tag_ranks.lock:
-        ranks = _tag_ranks.current()
-        with db() as conn:
-            if not conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tag_dicts'"
-            ).fetchone():
-                return
-            dctxs = {
-                1 if r["label"] == "dict" else 0: zstd.ZstdDecompressor(
-                    dict_data=zstd.ZstdCompressionDict(bytes(r["dict_blob"]))
-                )
-                for r in conn.execute("SELECT label, dict_blob FROM tag_dicts")
-            }
-            rows = conn.execute(
-                "SELECT post_id, tags_blob FROM post_tags WHERE substr(tags_blob, 1, 1) = X'03'"
-            ).fetchall()
-            updates, dead = [], []
-            old_bytes = new_bytes = 0
-            for r in tqdm(
-                rows, desc="Tag cache: migrating v3 blobs", unit="blob", leave=False,
-                **TQDM_STEADY,
-            ):
-                blob = bytes(r["tags_blob"])
-                old_bytes += len(blob)
-                try:
-                    dctx = dctxs.get(blob[1]) or zstd.ZstdDecompressor()
-                    tags_dict, rating = _decode_raw_v3(dctx.decompress(blob[2:]))
-                    new = _encode_v4(tags_dict, rating, ranks)
-                except Exception as e:
-                    log.warning(f"Tag cache: dropping undecodable v3 blob for post {r['post_id']}: {e}")
-                    dead.append((r["post_id"],))
-                    continue
-                new_bytes += len(new)
-                updates.append((new, r["post_id"]))
-            dict_bytes = conn.execute(
-                "SELECT COALESCE(SUM(length(dict_blob)), 0) FROM tag_dicts"
-            ).fetchone()[0]
-            conn.executemany("UPDATE post_tags SET tags_blob = ? WHERE post_id = ?", updates)
-            conn.executemany("DELETE FROM post_tags WHERE post_id = ?", dead)
-            conn.execute("DROP TABLE tag_dicts")
-    log.info(
-        f"Tag cache: migrated {len(updates)} v3 blob(s) to v4"
-        + (f", dropped {len(dead)} undecodable" if dead else "")
-        + f"; {old_bytes + dict_bytes} -> {new_bytes} bytes, "
-        f"{(1 - new_bytes / max(old_bytes + dict_bytes, 1)) * 100:.1f}% smaller "
-        f"(old side incl. the {dict_bytes}-byte dictionary, now dropped)."
-    )
-    if rows:
-        run_vacuum()
 
 
 def train_best_dict(samples, label):
