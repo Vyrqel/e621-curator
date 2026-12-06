@@ -77,7 +77,6 @@ CREATE TABLE IF NOT EXISTS post_tags (
     tags_blob BLOB NOT NULL,       -- global-rank encoding (see encode_tags/decode_tags)
     cached_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_post_tags_cached_at ON post_tags(cached_at);
 
 -- Post relationships: parent/child links and pool membership, kept apart
 -- from post_tags because they answer a different question and change on a
@@ -191,6 +190,14 @@ def _migrate_schema(conn):
         if column not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             log.info(f"Schema: added {table}.{column}.")
+
+    # Never read by anything; it only cost ~13 bytes per cached post.
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' "
+        "AND name = 'idx_post_tags_cached_at'"
+    ).fetchone():
+        conn.execute("DROP INDEX idx_post_tags_cached_at")
+        log.info("Schema: dropped unused idx_post_tags_cached_at.")
 
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(tag_chunks)")}
     if cols and cols != _TAG_CHUNK_COLUMNS:
