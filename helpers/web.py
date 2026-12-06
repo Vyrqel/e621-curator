@@ -39,6 +39,7 @@ from .store import (
     take_abandoned_reservation,
 )
 from .tagcache import rebuild_tag_data
+from .tagchunks import load_blobs
 from .tagcodec import _tag_ranks, decode_tags
 from .taggraph import _tag_graph, _tag_store
 from .userfiles import (
@@ -315,22 +316,21 @@ def _build_review_list(override_tags=None):
     if not seen_ordered:
         return {"ids": [], "uncached": 0}
 
-    placeholders = ",".join("?" for _ in seen_ordered)
     cache_map = {}
-    # Read and decode under one lock hold; see _TagRankManager.
+    # Read and decode under one lock hold; see _TagRankManager. Loading every
+    # chunk is cheaper than picking out seen posts one by one: the cache is
+    # a few hundred KB and seen is most of it.
     with _tag_ranks.lock:
         with db() as conn:
-            rows = conn.execute(
-                f"SELECT post_id, tags_blob FROM post_tags "
-                f"WHERE post_id IN ({placeholders})",
-                seen_ordered,
-            ).fetchall()
-        for row in rows:
+            blobs = load_blobs(conn)
+        for post_id in seen_ordered:
+            blob = blobs.get(post_id)
+            if blob is None:
+                continue
             try:
-                tags_dict, rating = decode_tags(bytes(row["tags_blob"]))
+                cache_map[post_id] = decode_tags(blob)
             except Exception:
                 continue
-            cache_map[row["post_id"]] = (tags_dict, rating)
 
     # Pre-fetch favorite IDs if the override query uses fav: terms
     # so we don't hit the DB once per post in the matching loop.
