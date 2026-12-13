@@ -31,7 +31,8 @@ locally in a compact binary format.
 6. The frontend keeps a small look-ahead buffer of fetched, image-preloaded
    posts. Reservations are durable (`preload_queue`), so a post committed to
    the buffer is never served twice and never silently lost if the tab closes
-   before it is displayed.
+   before it is displayed. Whatever the buffer is missing is fetched in one
+   request, so a refill of several posts draws them all from the same query.
 7. Each post shows its parent, children and pool memberships as links to
    e621. Deleted parents/children are hidden, and ones you've already seen are
    shown in green.
@@ -195,7 +196,8 @@ Startup flags (combine freely with the above):
   shifts when the server is unreachable or busy.
 - **Preload ring** — small circle next to the connection indicator; fills as
   upcoming posts finish loading: red at none ready, amber at 1–2, green
-  above that. Hover for the count.
+  above that. Hover for the count. While you step through history it keeps
+  counting the new posts waiting at the end of it.
 - **Primed counter** — stats bar shows how many scanner-discovered new posts
   are waiting; decrements as you review them.
 - **Relations panel** — parent, children and pool links for the current post,
@@ -308,8 +310,10 @@ tag cache, not your e621-side favorites.)
   info and a relations breakdown (posts with a parent / with children / in a
   pool). `reserved` is the outstanding preload reservations: a number that
   climbs and never falls means the queue is leaking.
-- `GET /api/next`, `POST /api/seen` — the main serve loop.
-- `GET|POST /api/review`, `GET /api/review/list` — review mode.
+- `GET /api/next`, `POST /api/seen` — the main serve loop. `count=N` (max 20)
+  returns up to N posts as `{"posts": [...]}` instead of a single one.
+- `GET|POST /api/review`, `GET /api/review/list` — review mode. POSTing
+  `{"post_ids": [...]}` (max 20) returns several posts the same way.
 - `GET /api/previous`, `GET /api/history_forward` — history navigation.
 - `POST /api/favorite`, `POST /api/unfavorite` — favoriting (hits e621 too).
 - `POST /api/addition`, `POST /api/addition/remove` — additions lists.

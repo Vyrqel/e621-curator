@@ -65,7 +65,9 @@ def _fetch_posts_cached(query, page):
     return posts
 
 
-def _find_unseen_post(query, seen, blacklist, persist=True, reserved=None):
+def _find_unseen_posts(
+    query, seen, blacklist, persist=True, reserved=None, count=1
+):
     """Two-phase page strategy for one query.
 
     When persist=False, skip all writes to query_progress (no last_page tracking,
@@ -88,7 +90,8 @@ def _find_unseen_post(query, seen, blacklist, persist=True, reserved=None):
               eligible content yields a post WITHOUT advancing last_page (since
               that page still has more unseen posts on it).
 
-    Returns (post, page) on success, or None if the query is exhausted.
+    Returns up to `count` posts, all from the first page that has any to serve
+    (so possibly fewer), or None if the query is exhausted.
     """
 
     reserved = reserved or set()
@@ -155,7 +158,7 @@ def _find_unseen_post(query, seen, blacklist, persist=True, reserved=None):
                 if persist:
                     set_page1_empty(query, None)
                 if servable:
-                    return random.choice(servable), 1
+                    return random.sample(servable, min(count, len(servable)))
                 # Everything new on page 1 is already in the client's buffer.
                 # Page 1 is NOT empty, so the cache stays cleared above; fall
                 # through to phase 2 for something else to show.
@@ -200,7 +203,7 @@ def _find_unseen_post(query, seen, blacklist, persist=True, reserved=None):
             if eligible:
                 if servable:
                     log.info(f"Query '{query}' found unseen post on page {page}.")
-                    return random.choice(servable), page
+                    return random.sample(servable, min(count, len(servable)))
                 # Unseen content here, but it's all sitting in the client's
                 # buffer. Step over the page WITHOUT advancing last_page, so
                 # these posts stay reachable if they're never displayed.
@@ -514,9 +517,17 @@ def _build_post_response(post, query, known, from_primed):
 
 
 def _try_pool(
-    pool, seen, blacklist, persist, known, from_primed, ordered=False, reserved=None
+    pool,
+    seen,
+    blacklist,
+    persist,
+    known,
+    from_primed,
+    ordered=False,
+    reserved=None,
+    count=1,
 ):
-    """Sample queries from a pool; return response dict or None.
+    """Sample queries from a pool; return a list of response dicts, or [].
 
     ordered=False (general pool): pick up to 5 queries at RANDOM.
     ordered=True  (primed pool):  try queries in the given (priority) order,
@@ -524,28 +535,20 @@ def _try_pool(
         ordering means the top primed query is retried on consecutive requests
         until its new content is drained, instead of bouncing randomly.
 
+    Up to `count` posts come back, all from the first query that yields: one
+    e621 request already returned a whole page of them.
+
     decrement_primed_count is NOT called here — deferred to /api/seen.
     """
     if ordered:
-        for query in pool[:MAX_PRIMED_ATTEMPTS]:
-            result = _find_unseen_post(
-                query, seen, blacklist, persist=persist, reserved=reserved
-            )
-            if result is not None:
-                post, page = result
-                return _build_post_response(post, query, known, from_primed)
-        return None
-
-    tried = set()
-    while len(tried) < min(len(pool), 5):
-        query = random.choice(pool)
-        if query in tried:
-            continue
-        tried.add(query)
-        result = _find_unseen_post(
-            query, seen, blacklist, persist=persist, reserved=reserved
+        queries = pool[:MAX_PRIMED_ATTEMPTS]
+    else:
+        unique = list(dict.fromkeys(pool))
+        queries = random.sample(unique, min(len(unique), 5))
+    for query in queries:
+        posts = _find_unseen_posts(
+            query, seen, blacklist, persist=persist, reserved=reserved, count=count
         )
-        if result is not None:
-            post, page = result
-            return _build_post_response(post, query, known, from_primed)
-    return None
+        if posts:
+            return [_build_post_response(p, query, known, from_primed) for p in posts]
+    return []

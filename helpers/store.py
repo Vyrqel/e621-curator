@@ -53,27 +53,30 @@ def get_reserved_ids():
         return {r["post_id"] for r in conn.execute("SELECT post_id FROM preload_queue")}
 
 
-def take_abandoned_reservation(holding, seen):
-    """Pop the oldest reservation the client is no longer holding.
+def abandoned_reservations(holding, seen, limit=1):
+    """The oldest reservations the client is no longer holding, up to `limit`.
 
-    Returns (post_id, query_tags, from_primed) or None. Rows for posts that
-    turned out to be seen anyway are cleaned up in passing rather than
-    returned — that can happen if /api/seen raced the reservation.
+    Returns [(post_id, query_tags, from_primed)]. The rows stay reserved. Rows
+    for posts that turned out to be seen anyway are cleaned up in passing
+    rather than returned — that can happen if /api/seen raced the reservation.
     """
     with db() as conn:
         rows = conn.execute(
             "SELECT post_id, query_tags, from_primed FROM preload_queue "
             "ORDER BY reserved_at ASC"
         ).fetchall()
+    out = []
     for row in rows:
+        if len(out) >= limit:
+            break
         pid = row["post_id"]
         if pid in holding:
             continue  # client still has it buffered; leave it reserved
         if pid in seen:
             release_post(pid)
             continue
-        return pid, row["query_tags"], bool(row["from_primed"])
-    return None
+        out.append((pid, row["query_tags"], bool(row["from_primed"])))
+    return out
 
 
 def query_hash(tags):

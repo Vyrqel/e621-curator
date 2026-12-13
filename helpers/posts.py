@@ -1,6 +1,7 @@
 import re
 import time
 
+from .config import POSTS_PER_PAGE
 from .database import db
 from .e6api import _fetch_post_by_id, e621_unfavorite, fetch_posts
 from .runtime import log
@@ -318,14 +319,15 @@ _deleted_cache = {}
 def find_deleted_post_ids(ids):
     """Return the subset of `ids` that are deleted (or gone) on e621.
 
-    Used to hide dead parent/child links. One request covers every uncached
-    ID; posts absent from the response no longer exist at all and count as
+    Used to hide dead parent/child links. One request covers a page of
+    uncached IDs; posts absent from the response no longer exist at all and count as
     deleted too. Raises on fetch failure so the caller can fail open.
     """
     missing = [i for i in ids if i not in _deleted_cache]
-    if missing:
-        found = {p["id"]: p for p in _fetch_posts_by_ids(missing)}
-        for pid in missing:
+    for start in range(0, len(missing), POSTS_PER_PAGE):
+        batch = missing[start : start + POSTS_PER_PAGE]
+        found = {p["id"]: p for p in _fetch_posts_by_ids(batch)}
+        for pid in batch:
             post = found.get(pid)
             _deleted_cache[pid] = post is None or bool(
                 (post.get("flags") or {}).get("deleted")

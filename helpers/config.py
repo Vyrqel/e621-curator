@@ -26,6 +26,7 @@ USER_AGENT = "e621-curator-beta/1.0 (by Vyrqel on e621)"
 MIN_REQUEST_INTERVAL = 1.0
 
 POSTS_PER_PAGE = 320  # e621 max
+MAX_BATCH_POSTS = 20  # most posts one /api/next or /api/review call returns
 MAX_PRIMED_ATTEMPTS = 8
 RESCAN_BATCH_TAGS = (
     20  # OR-combine up to N exhausted (artist/character) queries into one gate request

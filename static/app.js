@@ -43,6 +43,7 @@ let current = null;
 let bufferQueue = [];     // Upcoming posts, prefetched and image-preloaded (FIFO)
 let bufferFilling = null; // Promise resolving when the current fill pass is done
 let bufferFillBusy = false; // Reentrancy guard for the fill pass (see preloadNext)
+let bufferLanded = null;  // Called when a post joins the queue (see waitForBuffer)
 let bufferEpoch = 0;      // Bumped on invalidation so stale fills discard results
 let busy = false;
 let inHistory = false;    // True when we're stepping back through seen history
@@ -256,7 +257,8 @@ async function toggleAddition(el, tag, category) {
   }
 }
 
-function buildNextUrl() {
+/** URL for the next post, or for a batch of up to `count` of them. */
+function buildNextUrl(count = null) {
   const override = els.overrideInput.value.trim();
   const params = new URLSearchParams();
   if (override) {
@@ -269,6 +271,7 @@ function buildNextUrl() {
   for (const p of bufferQueue) if (p && p.id) exclude.push(p.id);
   if (current && current.id) exclude.push(current.id);
   if (exclude.length) params.set("exclude", exclude.join(","));
+  if (count) params.set("count", count);
   const qs = params.toString();
   return qs ? `/api/next?${qs}` : "/api/next";
 }
@@ -369,53 +372,72 @@ function markSeen(postId) {
   }).catch((e) => console.error("mark seen failed:", e));
 }
 
-/**
- * Fetch a post and preload its image. Returns {data, img} or {error}.
- * Does NOT modify the page state — caller decides when to render.
- *
- * In review mode: fetches the post at reviewIndex from the loaded reviewList.
- * In normal mode: routes through /api/next with override/exclude params.
- */
-async function fetchAndPreload(reviewPostId = null) {
-  const tagGen = tagStateGen;
+/** Fetch JSON from our API. Returns the body, or {error}. Never rejects. */
+async function fetchJson(url, options) {
   try {
-    let r;
-    if (isReviewMode()) {
-      const postId = reviewPostId ?? (reviewList ? reviewList[reviewIndex] : null);
-      if (postId == null) {
-        return { error: "Review list not loaded." };
-      }
-      r = await fetch("/api/review", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ post_id: postId }),
-      });
-    } else {
-      r = await fetch(buildNextUrl());
-    }
+    const r = await fetch(url, options);
     const data = await r.json();
-    if (!r.ok) return { error: data.error || "Unknown error" };
-    data._tagGen = tagGen;
-
-    // Preload the image off-screen so it's ready when rendered. The Image
-    // object is returned so callers can hold a reference, which keeps the
-    // decoded bitmap from being dropped before we render it.
-    // Relation status is warmed alongside, so the parent/child rows can
-    // render complete the moment the post is shown.
-    const [img] = await Promise.all([
-      new Promise((resolve, reject) => {
-        const im = new Image();
-        im.onload = () => resolve(im);
-        im.onerror = () => reject(new Error("Failed to load image."));
-        im.src = data.sample_url;
-      }),
-      fetchRelationStatus(relationPostIds(data.relations)),
-    ]);
-
-    return { data, img };
+    return r.ok ? data : { error: data.error || "Unknown error" };
   } catch (e) {
     return { error: `Network error: ${e.message}` };
   }
+}
+
+/** Request /api/review with the given body ({post_id} or {post_ids}). */
+function fetchReview(body) {
+  return fetchJson("/api/review", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+/**
+ * Load the images of freshly fetched posts in parallel, calling
+ * `onReady(data, img)` as each one becomes ready to render. Resolves true if
+ * every post loaded, false if any image failed.
+ *
+ * The Image object is handed over so callers can hold a reference, which
+ * keeps the decoded bitmap from being dropped before we render it.
+ *
+ * Relation status is warmed alongside, in one lookup for all the posts, so
+ * the parent/child rows can render complete the moment a post is shown.
+ */
+async function preloadPosts(posts, tagGen, onReady) {
+  const relations = fetchRelationStatus(
+    [...new Set(posts.flatMap((data) => relationPostIds(data.relations)))]
+  );
+  const loaded = await Promise.all(posts.map(async (data) => {
+    data._tagGen = tagGen;
+    const img = new Image();
+    const ok = await new Promise((resolve) => {
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+      img.src = data.sample_url;
+    });
+    await relations;
+    if (ok) onReady(data, img);
+    return ok;
+  }));
+  return loaded.every(Boolean);
+}
+
+/**
+ * Fetch one post and preload its image. Returns {data, img} or {error}.
+ * Does NOT modify the page state — caller decides when to render.
+ *
+ * With a post ID: fetches that post for review mode.
+ * Without: routes through /api/next with override/exclude params.
+ */
+async function fetchAndPreload(reviewPostId = null) {
+  const tagGen = tagStateGen;
+  const data = reviewPostId != null
+    ? await fetchReview({ post_id: reviewPostId })
+    : await fetchJson(buildNextUrl());
+  if (data.error) return data;
+  let result = { error: "Failed to load image." };
+  await preloadPosts([data], tagGen, (_, img) => { result = { data, img }; });
+  return result;
 }
 
 /**
@@ -614,13 +636,16 @@ function updatePreloadUI() {
 /**
  * Top the buffer queue back up to PRELOAD_AHEAD posts.
  *
- * Fetches are sequential on purpose: each /api/next call excludes everything
- * already queued, so a post has to land in the queue before the next request
- * is built, or the server would hand us duplicates.
+ * Everything missing is asked for in one request, then the images load in
+ * parallel and each post joins the queue as soon as it's ready. The server
+ * may return fewer than asked, so this repeats until the queue is full. The
+ * requests themselves stay sequential: each excludes everything already
+ * queued, so a batch has to land before the next request is built, or the
+ * server would hand us duplicates.
  *
- * Safe to call concurrently — callers share the one in-flight pass. A failed
- * fetch ends the pass rather than storing an error; the foreground path will
- * surface it if the user actually gets that far.
+ * Safe to call concurrently — callers share the one in-flight pass. Any
+ * failure ends the pass rather than storing an error; the foreground path
+ * will surface it if the user actually gets that far.
  */
 function preloadNext() {
   if (isReviewMode()) return preloadReviewAhead();
@@ -636,13 +661,18 @@ function preloadNext() {
   bufferFilling = (async () => {
     try {
       while (bufferQueue.length < PRELOAD_AHEAD) {
-        const result = await fetchAndPreload();
-        // The override changed (or we went back into history) mid-flight —
-        // this post was fetched under stale settings, so drop it.
-        if (epoch !== bufferEpoch) return;
-        if (!result.data) return;
-        bufferQueue.push(result.data);
-        updatePreloadUI();
+        const tagGen = tagStateGen;
+        const batch = await fetchJson(buildNextUrl(PRELOAD_AHEAD - bufferQueue.length));
+        // If the epoch moved, the override changed mid-flight: these posts
+        // were fetched under stale settings, so drop them.
+        if (epoch !== bufferEpoch || batch.error) return;
+        const allLoaded = await preloadPosts(batch.posts, tagGen, (data) => {
+          if (epoch !== bufferEpoch) return;
+          bufferQueue.push(data);
+          updatePreloadUI();
+          if (bufferLanded) bufferLanded();
+        });
+        if (epoch !== bufferEpoch || !allLoaded) return;
       }
     } finally {
       bufferFillBusy = false;
@@ -650,6 +680,14 @@ function preloadNext() {
     }
   })();
   return bufferFilling;
+}
+
+/** Wait for the running fill pass to land a post, or to end without one. */
+function waitForBuffer() {
+  return Promise.race([
+    bufferFilling,
+    new Promise((resolve) => { bufferLanded = resolve; }),
+  ]);
 }
 
 /**
@@ -666,17 +704,24 @@ function preloadReviewAhead() {
   const epoch = reviewEpoch;
 
   reviewFilling = (async () => {
+    // Dead/deleted posts never reach the cache; ask for each only once a pass.
+    const tried = new Set();
     try {
-      for (let n = 1; n <= PRELOAD_AHEAD; n++) {
-        const idx = reviewIndex + n;
-        if (idx >= reviewList.length) break;
-        const postId = reviewList[idx];
-        if (reviewCache.has(postId)) continue;
-        const result = await fetchAndPreload(postId);
-        if (epoch !== reviewEpoch) return;   // list changed under us
-        if (!result.data) continue;          // dead/deleted post — skip it
-        reviewCache.set(postId, { data: result.data, img: result.img });
-        updatePreloadUI();
+      // Re-read the window each round: the cursor may have moved meanwhile.
+      while (epoch === reviewEpoch) {
+        const ids = reviewList
+          .slice(reviewIndex + 1, reviewIndex + 1 + PRELOAD_AHEAD)
+          .filter((id) => !reviewCache.has(id) && !tried.has(id));
+        if (!ids.length) return;
+        ids.forEach((id) => tried.add(id));
+        const tagGen = tagStateGen;
+        const batch = await fetchReview({ post_ids: ids });
+        if (epoch !== reviewEpoch || batch.error) return;
+        await preloadPosts(batch.posts, tagGen, (data, img) => {
+          if (epoch !== reviewEpoch) return;   // list changed under us
+          reviewCache.set(data.id, { data, img });
+          updatePreloadUI();
+        });
       }
     } finally {
       reviewFillBusy = false;
@@ -774,6 +819,7 @@ async function fetchNext() {
           fetchRelationStatus(relationPostIds(data.relations)),
         ]);
         renderPost(data);
+        preloadNext();
         return;
       } else if (r.status === 404) {
         inHistory = false;
@@ -795,7 +841,7 @@ async function fetchNext() {
 
     if (bufferFilling) {
       showLoading();
-      await bufferFilling;
+      await waitForBuffer();
       if (bufferQueue.length) {
         renderPost(bufferQueue.shift());
         refreshStats();
@@ -867,9 +913,9 @@ async function goBack() {
     inHistory = true;
     renderPost(data);
 
-    // Stepping into history invalidates the forward queue: those posts were
-    // chosen relative to a different position in the stream.
-    invalidateBuffer();
+    // The queue stays: those posts are still the next new ones once the user
+    // steps forward out of history.
+    preloadNext();
   } finally {
     busy = false;
     els.btnBack.disabled = false;

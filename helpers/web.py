@@ -6,7 +6,7 @@ import urllib.parse
 import requests
 from flask import jsonify, render_template, request
 
-from .config import ROOT, SUGGEST_LIMIT, TAG_CATEGORIES
+from .config import MAX_BATCH_POSTS, ROOT, SUGGEST_LIMIT, TAG_CATEGORIES
 from .database import db
 from .e6api import (
     _auth,
@@ -16,7 +16,12 @@ from .e6api import (
     post_is_viewable,
 )
 from .maintenance import _maintenance_pass
-from .posts import expand_child_metatag, find_deleted_post_ids, mark_post_seen
+from .posts import (
+    _fetch_posts_by_ids,
+    expand_child_metatag,
+    find_deleted_post_ids,
+    mark_post_seen,
+)
 from .runtime import app, log, server_busy, server_status
 from .scanner import _scan_exhausted_queries, clear_all_page1_cache
 from .search import (
@@ -29,6 +34,7 @@ from .search import (
     is_relation_term,
 )
 from .store import (
+    abandoned_reservations,
     decrement_primed_count,
     get_primed_queries,
     get_reserved_ids,
@@ -36,7 +42,6 @@ from .store import (
     query_hash,
     release_post,
     reserve_posts,
-    take_abandoned_reservation,
 )
 from .tagcache import rebuild_tag_data
 from .tagchunks import load_blobs
@@ -81,13 +86,16 @@ def index():
 
 @app.route("/api/next")
 def api_next():
-    """Pick a query, fetch posts, return the first unseen one.
+    """Pick a query, fetch posts, return unseen ones.
 
     Query params:
         override: If set, use this query instead of sampling from queries.txt.
                   May be a full e621 URL or raw tag string.
         persist:  '1' or '0'. When override is used and persist=0, skip writing
                   query_progress (last_page, exhausted). Default 0.
+        count:    Return up to this many posts as {"posts": [...]}, from one
+                  query. May return fewer; ask again for the rest. Without it
+                  the response is a single bare post.
 
     Selection priority: primed queries (those with new posts found by the
     background scanner) are served exclusively until exhausted, then the
@@ -95,6 +103,9 @@ def api_next():
     """
     override = request.args.get("override", "").strip()
     persist = request.args.get("persist", "0") == "1"
+    batched = "count" in request.args
+    count = request.args.get("count", 1, type=int)
+    count = max(1, min(count, MAX_BATCH_POSTS))
 
     # Parse override if it's a URL (with or without scheme, any case)
     _low = override.lower()
@@ -149,7 +160,7 @@ def api_next():
     seen = get_seen_ids()
     # Posts the caller already holds in its preload buffer but has not
     # displayed yet. These are kept OUT of `seen` deliberately — see the
-    # `reserved` note in _find_unseen_post. Folding them into `seen` would
+    # `reserved` note in _find_unseen_posts. Folding them into `seen` would
     # make a page look fully-exhausted on the strength of posts the user may
     # never actually look at, and last_page would step over them for good.
     # What the client is holding in its buffer *right now*.
@@ -163,7 +174,7 @@ def api_next():
 
     # Everything we owe the user a look at: the durable reservations plus
     # whatever this client is holding. Deliberately kept out of `seen` — see
-    # the `reserved` note in _find_unseen_post.
+    # the `reserved` note in _find_unseen_posts.
     reserved = get_reserved_ids() | holding
 
     known = load_known_tags()
@@ -173,33 +184,15 @@ def api_next():
     # is a post we already committed to showing and never did; serving it now
     # is what makes the buffer survive a reload or a closed tab.
     if not override:
-        resumed = take_abandoned_reservation(holding, seen)
-        if resumed is not None:
-            post_id, res_query, res_primed = resumed
-            try:
-                post = _fetch_post_by_id(post_id)
-            except requests.RequestException as e:
-                log.warning(f"Reserved post {post_id} refetch failed: {e}")
-                post = None
-            if post is None:
-                # Gone from e621 — the debt is uncollectable, drop it.
-                log.info(f"Reserved post {post_id} no longer exists; releasing.")
-                release_post(post_id)
-            elif is_blacklisted(post, blacklist) or not post_is_viewable(post):
-                log.info(f"Reserved post {post_id} no longer eligible; releasing.")
-                release_post(post_id)
-            else:
-                log.info(f"Resuming abandoned reservation: post {post_id}.")
-                response = _build_post_response(
-                    post, res_query or "(resumed)", known, from_primed=res_primed
-                )
-                reserve_posts([(post_id, res_query, res_primed)])  # still owed
-                return jsonify(response)
+        responses = _resume_abandoned(holding, seen, known, blacklist, count)
+        if responses:
+            return _next_result(responses, batched)
 
     # Try primed queries first
+    responses = []
     if primed_pool:
         log.info(f"Primed pool active: {len(primed_pool)} querie(s) with new content.")
-        response = _try_pool(
+        responses = _try_pool(
             primed_pool,
             seen,
             blacklist,
@@ -208,40 +201,76 @@ def api_next():
             from_primed=True,
             ordered=True,
             reserved=reserved,
+            count=count,
         )
-        if response is not None:
-            return jsonify(_reserve_served(response, persist_reservation=not override))
-        log.info(
-            "Primed pool yielded nothing this attempt; falling back to general pool."
-        )
+        if not responses:
+            log.info(
+                "Primed pool yielded nothing this attempt; "
+                "falling back to general pool."
+            )
 
     # Fall back to the general pool
-    response = _try_pool(
-        queries, seen, blacklist, persist, known, from_primed=False, reserved=reserved
-    )
-    if response is not None:
-        return jsonify(_reserve_served(response, persist_reservation=not override))
+    if not responses:
+        responses = _try_pool(
+            queries,
+            seen,
+            blacklist,
+            persist,
+            known,
+            from_primed=False,
+            reserved=reserved,
+            count=count,
+        )
+    if responses:
+        # Override queries are ephemeral — they never write query_progress, so
+        # there is no bookkeeping for an unseen post to corrupt and nothing to
+        # resume.
+        if not override:
+            reserve_posts([(r["id"], r["query"], r["from_primed"]) for r in responses])
+        return _next_result(responses, batched)
 
     return jsonify({
         "error": "All sampled queries returned only seen or blacklisted posts. Try again or add queries."
     }), 404
 
 
-def _reserve_served(response, persist_reservation=True):
-    """Record a post we just handed out as owed, and pass the response through.
+def _next_result(responses, batched):
+    """/api/next's JSON: a list when `count` was given, else the bare post."""
+    return jsonify({"posts": responses} if batched else responses[0])
 
-    Override queries are ephemeral — they never write query_progress, so there
-    is no bookkeeping for an unseen post to corrupt and nothing to resume.
+
+def _resume_abandoned(holding, seen, known, blacklist, count):
+    """Refetch up to `count` abandoned reservations in one e621 request.
+
+    They stay reserved until displayed. Ones that are gone or no longer
+    eligible are released; if the request itself fails, all are kept for later.
     """
-    if persist_reservation and response.get("id"):
-        reserve_posts([
-            (
-                response["id"],
-                response.get("query"),
-                response.get("from_primed", False),
+    owed = abandoned_reservations(holding, seen, count)
+    if not owed:
+        return []
+    try:
+        found = {p["id"]: p for p in _fetch_posts_by_ids([pid for pid, _, _ in owed])}
+    except requests.RequestException as e:
+        log.warning(f"Refetching {len(owed)} reserved post(s) failed: {e}")
+        return []
+    responses = []
+    for post_id, query, primed in owed:
+        post = found.get(post_id)
+        if post is None:
+            # Gone from e621 — the debt is uncollectable, drop it.
+            log.info(f"Reserved post {post_id} no longer exists; releasing.")
+            release_post(post_id)
+        elif is_blacklisted(post, blacklist) or not post_is_viewable(post):
+            log.info(f"Reserved post {post_id} no longer eligible; releasing.")
+            release_post(post_id)
+        else:
+            log.info(f"Resuming abandoned reservation: post {post_id}.")
+            responses.append(
+                _build_post_response(
+                    post, query or "(resumed)", known, from_primed=primed
+                )
             )
-        ])
-    return response
+    return responses
 
 
 @app.route("/api/seen", methods=["POST"])
@@ -418,11 +447,15 @@ def api_review():
     The frontend manages index navigation locally (using the list returned
     by /api/review/list) and tells us which post to fetch via post_id.
 
-    Accepts post_id either as a query param or in the JSON body.
+    Accepts post_id either as a query param or in the JSON body. A `post_ids`
+    list in the body fetches several in one e621 request and returns
+    {"posts": [...]}, leaving out any that are gone or have no viewable file.
     """
     post_id_param = None
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
+        if "post_ids" in body:
+            return _review_batch(body["post_ids"])
         post_id_param = body.get("post_id")
     if post_id_param is None:
         post_id_param = request.args.get("post_id")
@@ -449,6 +482,28 @@ def api_review():
     response = _build_post_response(post, "(review)", known, from_primed=False)
     response["is_review"] = True
     return jsonify(response)
+
+
+def _review_batch(post_ids):
+    """The `post_ids` form of /api/review."""
+    try:
+        ids = [int(i) for i in post_ids][:MAX_BATCH_POSTS]
+    except (TypeError, ValueError):
+        return jsonify({"error": "post_ids must be a list of integers"}), 400
+    try:
+        found = {p["id"]: p for p in _fetch_posts_by_ids(ids)}
+    except requests.RequestException as e:
+        return jsonify({"error": f"Failed to fetch posts: {e}"}), 502
+    known = load_known_tags()
+    responses = []
+    for post_id in ids:
+        post = found.get(post_id)
+        if post is None or not post_is_viewable(post):
+            continue
+        response = _build_post_response(post, "(review)", known, from_primed=False)
+        response["is_review"] = True
+        responses.append(response)
+    return jsonify({"posts": responses})
 
 
 def _step_history(current_post_id, direction):
