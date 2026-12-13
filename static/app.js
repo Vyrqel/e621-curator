@@ -1234,7 +1234,7 @@ refreshStats();
 
 // ---------- Connection monitor ----------
 (function startConnectionMonitor() {
-  const INTERVAL = 10000;
+  const INTERVAL = 1000;
   const TIMEOUT = 3000;
   const dot = document.getElementById('conn-dot');
   const label = document.getElementById('conn-label');
