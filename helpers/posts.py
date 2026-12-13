@@ -11,10 +11,15 @@ from .taggraph import _tag_graph
 
 
 def mark_post_seen(post_id):
-    """Mark a post as seen. Idempotent — safe to call multiple times."""
+    """Mark a post as seen. Idempotent — safe to call multiple times.
+
+    seen_at is the view order, so it always lands after every earlier one: two
+    posts viewed within the same second would otherwise tie.
+    """
     with db() as conn:
         conn.execute(
-            "INSERT OR IGNORE INTO seen (post_id, seen_at) VALUES (?, ?)",
+            "INSERT OR IGNORE INTO seen (post_id, seen_at) "
+            "SELECT ?, MAX(?, COALESCE((SELECT MAX(seen_at) + 1 FROM seen), 0))",
             (post_id, int(time.time())),
         )
 

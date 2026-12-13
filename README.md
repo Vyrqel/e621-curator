@@ -179,9 +179,11 @@ Startup flags (combine freely with the above):
   URL or a post permalink. Posts you view are marked seen either way; the
   **persist** checkbox (default on) controls whether the query's pagination
   progress is saved to `query_progress`. Multi-tag overrides, URL-derived
-  overrides and `child:<id>` lookups never persist. Non-persisted queries keep
-  their fetched result pages in an in-memory cache (10 min TTL, 40 pages,
-  LRU) so each "next" doesn't re-walk the search from page 1; restarting the
+  overrides and `child:<id>` lookups never persist.
+- **Page cache** — fetched result pages stay in memory (10 min TTL, 40 pages,
+  LRU), so most "next" posts come from a page already in hand instead of a new
+  e621 request. Persisted queries only use a cached page to serve posts from;
+  progress and exhaustion are always judged on a fresh one. Restarting the
   server clears it.
 - **Review mode** — re-browse posts you've already seen (optionally filtered
   by the override query, matched against the local tag cache), with a
@@ -206,7 +208,8 @@ Startup flags (combine freely with the above):
   if none are left — and posts already in your seen history show green. The
   check runs while a post is preloading (and before history steps render), and
   answers are cached both server-side (deletions, per process) and in the page,
-  so the rows appear complete rather than popping in. If the check fails, the
+  so the rows are usually complete when a post appears. A post never waits for
+  the check; if it's late, the rows fill in afterwards. If the check fails, the
   links show anyway.
 - **Tag autocomplete** — the override bar completes tags as you type, served
   from the local tag store (`GET /api/tags/suggest`). One ranked pool: real
@@ -231,7 +234,8 @@ Startup flags (combine freely with the above):
 All in `curator.db`:
 
 - `seen` — post IDs you've been shown (marked when the client renders them,
-  not at serve time).
+  not at serve time). `seen_at` is the view order: each new one is later than
+  all before it, so fast browsing can push it slightly ahead of the clock.
 - `preload_queue` — posts handed to the client's look-ahead buffer but not yet
   displayed. The durable half of the seen/reserved split: `seen` means "the
   user looked at it", this means "we owe the user a look at it". Rows leave by

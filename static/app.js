@@ -43,13 +43,20 @@ let current = null;
 let bufferQueue = [];     // Upcoming posts, prefetched and image-preloaded (FIFO)
 let bufferFilling = null; // Promise resolving when the current fill pass is done
 let bufferFillBusy = false; // Reentrancy guard for the fill pass (see preloadNext)
-let bufferLanded = null;  // Called when a post joins the queue (see waitForBuffer)
+let bufferLoading = new Set(); // IDs fetched for the queue, image still loading
+let bufferWaiters = [];   // Resolvers waiting on bufferChanged()
+let bufferRefill = false; // Run another pass once an invalidated one has ended
 let bufferEpoch = 0;      // Bumped on invalidation so stale fills discard results
 let busy = false;
 let inHistory = false;    // True when we're stepping back through seen history
 // post_id -> {deleted, seen} for parent/child links. Deletion is permanent;
 // seen only flips locally (markSeen keeps it current), so entries never expire.
 let relationStatus = new Map();
+let relationQueue = new Set(); // IDs waiting for the next status lookup
+let relationLookup = Promise.resolve(true); // The running (or last) lookup
+let relationNext = null;  // The lookup queued behind it, if any
+let markingSeen = new Set(); // IDs whose mark-seen request is in flight
+let lastMarkSeen = Promise.resolve(); // Settles once all of those are done
 
 // Review mode state — index-based navigation through ordered list of seen IDs
 let reviewList = null;    // Array of post IDs, in chronological seen_at order
@@ -265,12 +272,11 @@ function buildNextUrl(count = null) {
     params.set("override", override);
     params.set("persist", els.overridePersist.checked ? "1" : "0");
   }
-  // Exclude everything already queued so we don't double-serve, plus the
-  // current post (its mark-seen request may still be in flight).
-  const exclude = [];
-  for (const p of bufferQueue) if (p && p.id) exclude.push(p.id);
-  if (current && current.id) exclude.push(current.id);
-  if (exclude.length) params.set("exclude", exclude.join(","));
+  // Exclude everything already queued or loading so we don't double-serve,
+  // plus shown posts the server may not have marked seen yet.
+  const exclude = new Set([...bufferQueue.map((p) => p.id), ...bufferLoading, ...markingSeen]);
+  if (current && current.id) exclude.add(current.id);
+  if (exclude.size) params.set("exclude", [...exclude].join(","));
   if (count) params.set("count", count);
   const qs = params.toString();
   return qs ? `/api/next?${qs}` : "/api/next";
@@ -355,9 +361,9 @@ function isReviewMode() {
 }
 
 /**
- * Tell the backend to mark a post as seen. Fire-and-forget; we don't
- * block the UI on this — if it fails the post just stays unseen and
- * might come back later, which is fine.
+ * Tell the backend to mark a post as seen. We don't block the UI on this —
+ * if it fails the post just stays unseen and might come back later, which is
+ * fine. Requests go out one at a time so posts are recorded in view order.
  */
 function markSeen(postId) {
   if (!postId) return;
@@ -365,11 +371,15 @@ function markSeen(postId) {
   const body = { post_id: postId };
   if (current && current.query) body.query = current.query;
   if (current && current.from_primed) body.from_primed = true;
-  fetch("/api/seen", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  }).catch((e) => console.error("mark seen failed:", e));
+  markingSeen.add(postId);
+  lastMarkSeen = lastMarkSeen
+    .then(() => fetch("/api/seen", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }))
+    .catch((e) => console.error("mark seen failed:", e))
+    .finally(() => markingSeen.delete(postId));
 }
 
 /** Fetch JSON from our API. Returns the body, or {error}. Never rejects. */
@@ -400,13 +410,12 @@ function fetchReview(body) {
  * The Image object is handed over so callers can hold a reference, which
  * keeps the decoded bitmap from being dropped before we render it.
  *
- * Relation status is warmed alongside, in one lookup for all the posts, so
- * the parent/child rows can render complete the moment a post is shown.
+ * Relation status is warmed alongside so the parent/child rows are usually
+ * complete by the time a post is shown, but nothing waits for it: the lookup
+ * is rate-limited, and renderRelations() fills the rows in if it's late.
  */
 async function preloadPosts(posts, tagGen, onReady) {
-  const relations = fetchRelationStatus(
-    [...new Set(posts.flatMap((data) => relationPostIds(data.relations)))]
-  );
+  fetchRelationStatus(posts.flatMap((data) => relationPostIds(data.relations)));
   const loaded = await Promise.all(posts.map(async (data) => {
     data._tagGen = tagGen;
     const img = new Image();
@@ -415,7 +424,6 @@ async function preloadPosts(posts, tagGen, onReady) {
       img.onerror = () => resolve(false);
       img.src = data.sample_url;
     });
-    await relations;
     if (ok) onReady(data, img);
     return ok;
   }));
@@ -544,10 +552,28 @@ function relationPostIds(rel) {
  * Look up deleted/seen status for post IDs not already in relationStatus.
  * Resolves true on success, false if the lookup failed (nothing cached, so
  * a later render retries). Never rejects.
+ *
+ * Each lookup can cost a rate-limited e621 request, so only one runs at a
+ * time. IDs asked for meanwhile are collected into a single follow-up.
  */
-async function fetchRelationStatus(postIds) {
+function fetchRelationStatus(postIds) {
   const ids = postIds.filter((id) => !relationStatus.has(id));
-  if (!ids.length) return true;
+  if (!ids.length) return Promise.resolve(true);
+  ids.forEach((id) => relationQueue.add(id));
+  if (!relationNext) {
+    relationNext = relationLookup.then(() => {
+      relationLookup = relationNext;
+      relationNext = null;
+      // The lookup that just finished may have covered some of these.
+      const queued = [...relationQueue].filter((id) => !relationStatus.has(id));
+      relationQueue.clear();
+      return queued.length ? lookUpRelations(queued) : true;
+    });
+  }
+  return relationNext;
+}
+
+async function lookUpRelations(ids) {
   try {
     const r = await fetch(`/api/relations/status?ids=${ids.join(",")}`);
     if (!r.ok) return false;
@@ -555,6 +581,8 @@ async function fetchRelationStatus(postIds) {
     const deleted = new Set(status.deleted || []);
     const seen = new Set(status.seen || []);
     ids.forEach((id) => {
+      // markSeen may have set this while the lookup ran; it knows better.
+      if (relationStatus.has(id)) return;
       relationStatus.set(id, { deleted: deleted.has(id), seen: seen.has(id) });
     });
     return true;
@@ -637,15 +665,15 @@ function updatePreloadUI() {
  * Top the buffer queue back up to PRELOAD_AHEAD posts.
  *
  * Everything missing is asked for in one request, then the images load in
- * parallel and each post joins the queue as soon as it's ready. The server
- * may return fewer than asked, so this repeats until the queue is full. The
+ * parallel and each post joins the queue as soon as it's ready. Posts taken
+ * meanwhile are replaced right away, without waiting for those images. The
  * requests themselves stay sequential: each excludes everything already
- * queued, so a batch has to land before the next request is built, or the
- * server would hand us duplicates.
+ * queued or loading, or the server would hand us duplicates.
  *
- * Safe to call concurrently — callers share the one in-flight pass. Any
- * failure ends the pass rather than storing an error; the foreground path
- * will surface it if the user actually gets that far.
+ * Safe to call concurrently — callers share the one in-flight pass. After
+ * any failure the pass requests nothing more and ends once the images still
+ * loading are done; the foreground path will surface the error if the user
+ * actually gets that far.
  */
 function preloadNext() {
   if (isReviewMode()) return preloadReviewAhead();
@@ -655,39 +683,68 @@ function preloadNext() {
   // promise could be assigned — leaving a non-null `bufferFilling` behind and
   // permanently blocking every later pass. The flag is set before the body
   // runs, so it can't be out-ordered that way.
-  if (bufferFillBusy) return bufferFilling;
+  if (bufferFillBusy) {
+    if (!bufferFilling) bufferRefill = true;  // invalidated; start over after it
+    notifyBufferChanged();  // have the running pass replace what was taken
+    return bufferFilling;
+  }
   bufferFillBusy = true;
   const epoch = bufferEpoch;
+  const loading = bufferLoading;
+  let failed = false;
   bufferFilling = (async () => {
     try {
-      while (bufferQueue.length < PRELOAD_AHEAD) {
+      // If the epoch moves, the override changed mid-flight: whatever was
+      // fetched under the old settings is dropped.
+      while (epoch === bufferEpoch) {
+        const missing = PRELOAD_AHEAD - bufferQueue.length - loading.size;
+        if (missing <= 0 || failed) {
+          if (!loading.size) return;
+          await bufferChanged();
+          continue;
+        }
         const tagGen = tagStateGen;
-        const batch = await fetchJson(buildNextUrl(PRELOAD_AHEAD - bufferQueue.length));
-        // If the epoch moved, the override changed mid-flight: these posts
-        // were fetched under stale settings, so drop them.
-        if (epoch !== bufferEpoch || batch.error) return;
-        const allLoaded = await preloadPosts(batch.posts, tagGen, (data) => {
-          if (epoch !== bufferEpoch) return;
-          bufferQueue.push(data);
-          updatePreloadUI();
-          if (bufferLanded) bufferLanded();
-        });
-        if (epoch !== bufferEpoch || !allLoaded) return;
+        const batch = await fetchJson(buildNextUrl(missing));
+        if (epoch !== bufferEpoch) return;
+        if (batch.error) {
+          failed = true;
+          continue;
+        }
+        for (const data of batch.posts) loading.add(data.id);
+        for (const data of batch.posts) {
+          let ready = false;
+          preloadPosts([data], tagGen, () => { ready = true; }).then(() => {
+            if (epoch !== bufferEpoch) return;
+            loading.delete(data.id);
+            if (ready) bufferQueue.push(data);
+            else failed = true;
+            updatePreloadUI();
+            notifyBufferChanged();
+          });
+        }
       }
     } finally {
       bufferFillBusy = false;
       bufferFilling = null;
+      notifyBufferChanged();
+      if (bufferRefill) {
+        bufferRefill = false;
+        preloadNext();
+      }
     }
   })();
   return bufferFilling;
 }
 
-/** Wait for the running fill pass to land a post, or to end without one. */
-function waitForBuffer() {
-  return Promise.race([
-    bufferFilling,
-    new Promise((resolve) => { bufferLanded = resolve; }),
-  ]);
+/** Resolves the next time the queue or its loading changes, or a pass ends. */
+function bufferChanged() {
+  return new Promise((resolve) => bufferWaiters.push(resolve));
+}
+
+function notifyBufferChanged() {
+  const waiters = bufferWaiters;
+  bufferWaiters = [];
+  waiters.forEach((resolve) => resolve());
 }
 
 /**
@@ -841,7 +898,9 @@ async function fetchNext() {
 
     if (bufferFilling) {
       showLoading();
-      await waitForBuffer();
+      while (bufferFillBusy && bufferFilling && !bufferQueue.length) {
+        await bufferChanged();
+      }
       if (bufferQueue.length) {
         renderPost(bufferQueue.shift());
         refreshStats();
@@ -889,6 +948,9 @@ async function goBack() {
 
     // Normal mode: history-walk back through seen posts
     showLoading();
+    // The server steps back from the current post's place in seen history,
+    // so that has to be recorded first.
+    await lastMarkSeen;
     const fromId = current ? current.id : "";
     const tagGen = tagStateGen;
     const r = await fetch(`/api/previous?from_id=${fromId}`);
@@ -957,9 +1019,11 @@ function invalidateBuffer() {
   bufferQueue = [];
   bufferFilling = null;
   bufferEpoch++;  // any fetch still in flight will discard its result
+  bufferLoading = new Set();
+  notifyBufferChanged();  // lets a pass that's waiting on images end now
   // bufferFillBusy is deliberately left alone: a pass may still be awaiting a
   // response, and starting a second one alongside it would race. It clears
-  // itself, and the next navigation kicks off a fresh fill.
+  // itself, and the next navigation's fill runs then (see bufferRefill).
   updatePreloadUI();
 }
 

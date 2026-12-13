@@ -335,7 +335,7 @@ def _build_review_list(override_tags=None):
     """
     with db() as conn:
         seen_rows = conn.execute(
-            "SELECT post_id FROM seen ORDER BY seen_at ASC"
+            "SELECT post_id FROM seen ORDER BY seen_at ASC, post_id ASC"
         ).fetchall()
     seen_ordered = [r["post_id"] for r in seen_rows]
 
@@ -511,13 +511,17 @@ def _step_history(current_post_id, direction):
 
     direction: 'back' (older) or 'forward' (newer).
     Returns the neighbor's post_id and seen_at, or None if at the boundary.
+
+    Older rows can share a seen_at, so post_id breaks ties, matching the review
+    list's order. Comparing seen_at alone would step over the tied posts.
     """
     with db() as conn:
         # First find the current post's seen_at timestamp
         if current_post_id is None:
             # No current — start at the newest seen post
             row = conn.execute(
-                "SELECT post_id, seen_at FROM seen ORDER BY seen_at DESC LIMIT 1"
+                "SELECT post_id, seen_at FROM seen "
+                "ORDER BY seen_at DESC, post_id DESC LIMIT 1"
             ).fetchone()
             return dict(row) if row else None
 
@@ -532,15 +536,17 @@ def _step_history(current_post_id, direction):
             # Find the most recent post older than ref_ts
             row = conn.execute(
                 "SELECT post_id, seen_at FROM seen "
-                "WHERE seen_at < ? ORDER BY seen_at DESC LIMIT 1",
-                (ref_ts,),
+                "WHERE (seen_at, post_id) < (?, ?) "
+                "ORDER BY seen_at DESC, post_id DESC LIMIT 1",
+                (ref_ts, current_post_id),
             ).fetchone()
         elif direction == "forward":
             # Find the next post newer than ref_ts
             row = conn.execute(
                 "SELECT post_id, seen_at FROM seen "
-                "WHERE seen_at > ? ORDER BY seen_at ASC LIMIT 1",
-                (ref_ts,),
+                "WHERE (seen_at, post_id) > (?, ?) "
+                "ORDER BY seen_at ASC, post_id ASC LIMIT 1",
+                (ref_ts, current_post_id),
             ).fetchone()
         else:
             return None

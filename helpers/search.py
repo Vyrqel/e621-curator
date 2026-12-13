@@ -33,34 +33,42 @@ from .store import (
 from .taggraph import _tag_graph
 from .userfiles import _tag_matches, is_blacklisted, load_addition_tags
 
-# ---------- Ephemeral page cache ----------
+# ---------- Page cache ----------
 #
-# Non-persisted queries (overrides, multi-tag lines) have no last_page to
-# resume from, so every request re-walks from page 1. Holding recent pages in
-# memory turns that walk into dictionary lookups. Short TTL so new uploads
+# One page holds up to 320 posts and a request usually serves one to five of
+# them, so recent pages are kept in memory and drawn from again. Without this
+# every one-post buffer top-up would download a whole page. It also spares
+# non-persisted queries (overrides, multi-tag lines), which have no last_page
+# to resume from, a re-walk from page 1 each time. Short TTL so new uploads
 # still surface; bounded so a long session doesn't hoard post JSON.
 
-EPHEMERAL_PAGE_TTL = 600  # seconds
-EPHEMERAL_PAGE_MAX = 40   # pages held at once, least-recently-used evicted
+PAGE_CACHE_TTL = 600  # seconds
+PAGE_CACHE_MAX = 40   # pages held at once, least-recently-used evicted
 
 _page_cache = OrderedDict()  # (query, page) -> (fetched_at, posts)
 _page_cache_lock = threading.Lock()
 
 
-def _fetch_posts_cached(query, page):
-    """fetch_posts() for non-persisted queries, served from memory when fresh."""
+def _cached_page(query, page):
+    """The posts of a recently fetched page, or None if not held or stale."""
     key = (query, page)
-    now = time.time()
     with _page_cache_lock:
         hit = _page_cache.get(key)
-        if hit and now - hit[0] < EPHEMERAL_PAGE_TTL:
+        if hit and time.time() - hit[0] < PAGE_CACHE_TTL:
             _page_cache.move_to_end(key)
             return hit[1]
+    return None
+
+
+def _fetch_page(query, page):
+    """fetch_posts(), remembering the result for _cached_page()."""
+    key = (query, page)
+    now = time.time()
     posts = fetch_posts(query, page=page)
     with _page_cache_lock:
         _page_cache[key] = (now, posts)
         _page_cache.move_to_end(key)
-        while len(_page_cache) > EPHEMERAL_PAGE_MAX:
+        while len(_page_cache) > PAGE_CACHE_MAX:
             _page_cache.popitem(last=False)
     return posts
 
@@ -103,23 +111,29 @@ def _find_unseen_posts(
         "does this page still hold anything the user hasn't seen?"
         `servable` is `eligible` minus the reserved buffer, and is the only
         thing we may hand back.
+
+        Persisted queries only take a cached page that still has something to
+        serve. Anything else is refetched, so last_page and the exhausted flag
+        are never written on the strength of a stale page.
         """
-        posts = (
-            fetch_posts(query, page=page)
-            if persist
-            else _fetch_posts_cached(query, page)
-        )
-        if not posts:
-            return None, [], []  # past end of results
-        eligible = [
-            p
-            for p in posts
-            if p["id"] not in seen
-            and not is_blacklisted(p, blacklist)
-            and post_is_viewable(p)
-        ]
-        servable = [p for p in eligible if p["id"] not in reserved]
-        return posts, eligible, servable
+
+        def split(posts):
+            eligible = [
+                p
+                for p in posts
+                if p["id"] not in seen
+                and not is_blacklisted(p, blacklist)
+                and post_is_viewable(p)
+            ]
+            return eligible, [p for p in eligible if p["id"] not in reserved]
+
+        posts = _cached_page(query, page)
+        if posts is not None:
+            eligible, servable = split(posts)
+            if servable or not persist:
+                return posts or None, eligible, servable
+        posts = _fetch_page(query, page)
+        return posts or None, *split(posts)  # None: past end of results
 
     # Page 1 freshness cache: if the scanner or a prior request recently
     # confirmed page 1 has no eligible posts, skip the redundant fetch.
