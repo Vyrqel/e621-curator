@@ -70,7 +70,7 @@ locally in a compact binary format.
   additions within a single export window are invisible to the diff and get
   missed. `_scan_exhausted_queries()` still exists and still checks everything
   — it's what the ↺ force-rescan button calls, and it's exhaustive every time.
-- **Favorites sync** — enumerates your e621 favorites and reconciles them with
+- **Favorites sync** — enumerates your e621 favorites (`/favorites.json`) and reconciles them with
   the local table, both directions. Runs as the first half of the maintenance
   chain (`start_maintenance`), which fires after every fresh tag-export ingest
   (roughly nightly) and after a client-triggered rescan rather than sleeping on
@@ -78,14 +78,17 @@ locally in a compact binary format.
   `--sync-favorites` — enumerating a large favorites list is slow, and the
   maintenance chain still runs the tag backfill on its own at startup.
   Favorites you toggle in the app are written locally and to e621 immediately,
-  so the sync only matters for changes made on e621 directly.
+  so the sync only matters for changes made on e621 directly. The listing
+  returns full posts, so the sync also refreshes the cached tags and relations
+  of every favorite at no extra request cost. Everything is collected in
+  memory first, then written in one packed pass once the tag list is loaded.
+  If any page fails, nothing is written.
 - **Tag backfill** — the second half of that same chain, fetches tags for any
   locally-referenced post *missing* from the tag cache, batched via
   `id:a,b,c` + `status:any`. It only ever touches the uncached subset, so an idle pass is
   essentially free — one `COUNT` query and zero API calls. Real work only
-  shows up for posts seen before the tag cache existed and for favorites
-  synced off e621 (which arrive as just `post_id` + `favorited_at`); normal
-  browsing self-caches via `cache_post_from_response`. Posts confirmed gone
+  shows up for posts seen before the tag cache existed; normal browsing and
+  the favorites sync cache what they fetch. Posts confirmed gone
   are purged, with an individual per-post verification step before deletion.
 
   The heavy counterpart is `--refresh-tags`, which deliberately re-touches
@@ -447,7 +450,8 @@ pass through untouched.
 - Post endpoints are called with `v2=true&mode=extended` unconditionally and
   post objects are consumed in v2 shape. There is no legacy fallback path.
 - e621's rate limit is 2 req/s; this app caps at 1 req/s
-  (`MIN_REQUEST_INTERVAL = 1.0`) and requests 320 posts/page (the API max).
+  (`MIN_REQUEST_INTERVAL = 1.0`) across all threads, automatic retries
+  included, and requests 320 posts/page (the API max).
 - e621 sorts by upload ID, newest first — new posts always surface at the top
   of page 1. The exhausted-query scanner relies on this; there is deliberately
   no "page-full" safety valve, and one should not be reintroduced.

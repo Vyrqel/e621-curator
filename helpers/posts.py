@@ -4,7 +4,7 @@ import time
 from .database import db
 from .e6api import _fetch_post_by_id, e621_unfavorite, fetch_posts
 from .runtime import log
-from .tagchunks import cached_ids, delete_blobs, load_blobs, put_blobs
+from .tagchunks import cached_ids, delete_blobs, load_blobs, put_blobs, replace_all
 from .tagcodec import _tag_ranks, decode_tags, encode_tags
 from .taggraph import _tag_graph
 
@@ -246,6 +246,36 @@ def cache_post_from_response(post):
     rating = post.get("rating")
     set_post_tag_cache(post["id"], tags_dict, rating)
     cache_relations_from_response(post)
+
+
+def cache_posts_bulk(posts):
+    """cache_post_from_response() for a large set of posts, in one transaction.
+
+    Repacks the whole tag cache instead of inserting post by post, which would
+    split chunks over and over and leave most of them nearly empty. All or
+    nothing: an interruption leaves the previous cache in place.
+    """
+    now = int(time.time())
+    relations = []
+    for post in posts:
+        parent_id, children, pools = extract_relations(post)
+        relations.append(
+            (post["id"], parent_id, _csv_ids(children), _csv_ids(pools), now)
+        )
+    # One lock hold from encode to commit; see _TagRankManager.
+    with _tag_ranks.lock:
+        fresh = {
+            p["id"]: encode_tags(_tag_graph.reduce(p.get("tags") or {}), p.get("rating"))
+            for p in posts
+        }
+        with db() as conn:
+            replace_all(conn, {**load_blobs(conn), **fresh})
+            conn.executemany(
+                """INSERT OR REPLACE INTO post_relations
+                   (post_id, parent_id, children, pools, updated_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                relations,
+            )
 
 
 # ---------- Tag-cache backfill ----------

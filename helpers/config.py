@@ -33,10 +33,9 @@ RESCAN_BATCH_TAGS = (
 
 # Tag-cache backfill: fetch tags for locally-referenced posts (seen/favorites)
 # that have no cached tags. Missing entries mostly come from posts seen
-# before the tag cache existed, and from favorites synced off e621 (which only
-# carry post_id + favorited_at). New browsing self-caches via
-# cache_post_from_response, so this only ever has real work on the historical
-# backlog and on freshly-synced favorites. Posts confirmed gone from e621 are
+# before the tag cache existed. New browsing and the favorites sync cache what
+# they fetch, so this only ever has real work on the
+# historical backlog. Posts confirmed gone from e621 are
 # purged from the db (see backfill_tag_cache). It runs as part of the
 # event-driven maintenance chain (startup / post-rescan), not on a timer —
 # idle passes are ~free anyway (one COUNT query, zero API calls).

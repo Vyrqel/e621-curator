@@ -5,23 +5,35 @@ import requests
 
 from .config import POSTS_PER_PAGE
 from .database import db
-from .e6api import fetch_posts
-from .runtime import E621_USERNAME, log, server_busy
+from .e6api import _auth, fetch_favorites
+from .posts import cache_posts_bulk
+from .runtime import log, server_busy
 from .tagcache import _SmoothBar, backfill_tag_cache
+from .taggraph import tag_data_ready
+
+
+_CACHED_FIELDS = ("id", "tags", "rating", "relationships", "pools")
 
 
 def _enumerate_e621_favorites():
-    """Fetch all post IDs from the authenticated user's e621 favorites.
+    """Fetch every post in the authenticated user's e621 favorites.
 
-    Uses fav:USERNAME as the search query, walking all pages.
-    Returns a set of integer post IDs, or None on auth failure.
+    Walks every page of /favorites.json, holding the results in memory;
+    nothing is written here.
+
+    Deleted posts are left out: a local favorites row for one would make the
+    backfill un-favorite it on e621 (see purge_deleted_post).
+
+    Returns {post_id: post}, with each post trimmed to the fields the caches
+    need, or None if credentials are missing or any page failed. A partial
+    result must never be returned, since the caller deletes every local
+    favorite that isn't in it.
     """
-    if not E621_USERNAME:
-        log.warning("Favorites sync: E621_USERNAME not set, skipping.")
+    if not _auth():
+        log.warning("Favorites sync: e621 credentials not set, skipping.")
         return None
 
-    query = f"fav:{E621_USERNAME}"
-    all_ids = set()
+    favorites = {}
     page = 1
     # Total is unknown up front, so the bar runs open-ended. Page sizes are
     # only a guess while in flight, so the bar runs in lag mode: it trails the
@@ -32,33 +44,49 @@ def _enumerate_e621_favorites():
         while True:
             bar.batch_start(POSTS_PER_PAGE)
             try:
-                posts = fetch_posts(query, page=page)
+                posts = fetch_favorites(page=page)
             except requests.RequestException as e:
-                log.warning(f"Favorites sync: error on page {page}: {e}")
+                log.warning(
+                    f"Favorites sync: error on page {page}: {e} — "
+                    f"leaving local favorites unchanged."
+                )
                 bar.batch_end(0)
-                break
+                return None
             if not posts:
                 bar.batch_end(0)
                 break
             for p in posts:
-                all_ids.add(p["id"])
+                if (p.get("flags") or {}).get("deleted"):
+                    continue
+                favorites[p["id"]] = {k: p.get(k) for k in _CACHED_FIELDS}
             bar.batch_end(len(posts))
             page += 1
     finally:
         bar.close()
 
-    log.info(f"Favorites sync: found {len(all_ids)} favorites on e621.")
-    return all_ids
+    log.info(f"Favorites sync: found {len(favorites)} favorites on e621.")
+    return favorites
 
 
 def sync_favorites():
     """Sync local favorites table with e621. Full replace semantics:
     - Insert any e621 favorites not in local DB
     - Delete any local favorites no longer on e621
+
+    Collect first, write second. The listing carries full posts, so their tags
+    and relations are cached too and the backfill has nothing to refetch, but
+    only after the tag list is in place, in one fully packed write.
     """
-    e621_ids = _enumerate_e621_favorites()
-    if e621_ids is None:
+    favorites = _enumerate_e621_favorites()
+    if favorites is None:
         return
+    e621_ids = set(favorites)
+
+    if not tag_data_ready.is_set():
+        log.info("Favorites sync: waiting for tag data before writing.")
+        tag_data_ready.wait()
+    if favorites:
+        cache_posts_bulk(favorites.values())
 
     with db() as conn:
         local_rows = conn.execute("SELECT post_id FROM favorites").fetchall()

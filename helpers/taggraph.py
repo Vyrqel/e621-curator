@@ -1478,6 +1478,12 @@ def canonicalize_additions():
     return {"renamed": renamed, "merged": merged}
 
 
+# Set once the first export check of this run has finished, whether or not it
+# succeeded. Bulk cache writers wait on it: posts encoded before the tag list
+# exists have to spell every tag out instead of storing ranks.
+tag_data_ready = threading.Event()
+
+
 def _tag_graph_loop():
     """Background thread: keep the tag exports current.
 
@@ -1501,6 +1507,8 @@ def _tag_graph_loop():
             except Exception as e:
                 log.error(f"Tag export refresh: failed: {e}")
                 changed = False
+            finally:
+                tag_data_ready.set()
 
             # Whether or not the export moved, diff the exhausted set against it:
             # on a fresh ingest this is the whole point, and on a restart it picks

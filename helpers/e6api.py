@@ -1,3 +1,4 @@
+import threading
 import time
 
 import requests
@@ -9,12 +10,42 @@ from .runtime import E621_API_KEY, E621_USERNAME
 
 # ---------- e621 API ----------
 
-_last_request_time = 0.0
+_next_slot = 0.0  # monotonic time the next request may go out
+_slot_lock = threading.Lock()
+
+
+def rate_limit():
+    """Block until this caller's turn to send a request.
+
+    Shared by every thread. Each caller claims its own slot under the lock and
+    sleeps outside it, so concurrent callers are spaced out rather than all
+    waking at the same moment.
+    """
+    global _next_slot
+    with _slot_lock:
+        slot = max(time.monotonic(), _next_slot)
+        _next_slot = slot + MIN_REQUEST_INTERVAL
+    delay = slot - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
+
+
+class _RateLimitedRetry(Retry):
+    """Retry whose re-sends also wait for a rate_limit() slot.
+
+    Retries happen inside urllib3, below the rate_limit() call at each request
+    site, and the first one has no backoff at all.
+    """
+
+    def sleep(self, response=None):
+        super().sleep(response)
+        rate_limit()
+
 
 # Shared session with automatic retries for transient SSL/connection errors.
 # e621 sits behind Cloudflare which occasionally terminates handshakes.
 _session = requests.Session()
-_retry = Retry(
+_retry = _RateLimitedRetry(
     total=4,
     backoff_factor=1.5,  # 0, 1.5, 3, 6 second waits
     status_forcelist=[429, 500, 502, 503, 504],
@@ -24,14 +55,6 @@ _retry = Retry(
 _adapter = HTTPAdapter(max_retries=_retry)
 _session.mount("https://", _adapter)
 _session.mount("http://", _adapter)
-
-
-def rate_limit():
-    global _last_request_time
-    elapsed = time.time() - _last_request_time
-    if elapsed < MIN_REQUEST_INTERVAL:
-        time.sleep(MIN_REQUEST_INTERVAL - elapsed)
-    _last_request_time = time.time()
 
 
 def _auth():
@@ -128,6 +151,21 @@ def fetch_posts(tags, page=1):
     response = _session.get(
         "https://e621.net/posts.json",
         params=_v2_params({"tags": tags, "limit": POSTS_PER_PAGE, "page": page}),
+        headers={"User-Agent": USER_AGENT},
+        auth=_auth(),
+        timeout=15,
+    )
+    response.raise_for_status()
+    return _extract_posts(response.json())
+
+
+def fetch_favorites(page=1):
+    """Fetch a page of the authenticated user's favorites, newest-favorited
+    first, as full post objects. Requires credentials."""
+    rate_limit()
+    response = _session.get(
+        "https://e621.net/favorites.json",
+        params=_v2_params({"limit": POSTS_PER_PAGE, "page": page}),
         headers={"User-Agent": USER_AGENT},
         auth=_auth(),
         timeout=15,
