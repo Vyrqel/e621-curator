@@ -774,6 +774,43 @@ a.meta-value:hover {
   flex-shrink: 0;
 }
 
+/* Preload progress: the arc fills as upcoming posts finish loading. */
+.preload-ring {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+  /* start the arc at 12 o'clock */
+}
+
+.preload-ring circle {
+  fill: none;
+  stroke-width: 2;
+}
+
+.preload-track {
+  stroke: var(--line);
+  transition: stroke 0.3s ease;
+}
+
+/* The circle has pathLength=100, so the offset is the percentage missing. */
+.preload-fill {
+  stroke: var(--ok);
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  transition: stroke-dashoffset 0.3s ease, stroke 0.3s ease;
+}
+
+.preload-ring.low .preload-fill {
+  stroke: #e8c84a;
+}
+
+/* Nothing is filled at zero, so the track carries the colour instead. */
+.preload-ring.empty .preload-track,
+.preload-ring.empty .preload-fill {
+  stroke: var(--warn);
+}
+
 /* ---------- disconnected state ---------- */
 
 body.disconnected .conn-dot {

@@ -31,6 +31,9 @@ const els = {
   statBlacklist: $("stat-blacklist"),
   statExhausted: $("stat-exhausted"),
   statPrimed: $("stat-primed"),
+  preloadRing: $("preload-ring"),
+  preloadRingTitle: $("preload-ring-title"),
+  preloadFill: $("preload-fill"),
 };
 
 // How many posts ahead to keep fetched and image-preloaded.
@@ -275,6 +278,7 @@ function buildNextUrl() {
  * and have a list loaded.
  */
 function updateReviewCounterUI() {
+  updatePreloadUI();  // the look-ahead window moves with the index
   if (isReviewMode() && reviewList && reviewList.length > 0) {
     els.reviewCounter.hidden = false;
     els.reviewIndexInput.value = String(reviewIndex + 1);
@@ -581,6 +585,33 @@ function renderPost(data) {
 }
 
 /**
+ * Sync the ring next to the connection indicator with how many upcoming posts
+ * are ready to show. Near the end of a review list there are fewer than
+ * PRELOAD_AHEAD posts left, so the ring counts against what remains.
+ *
+ * Red at 0 ready, amber at 1-2, green above that. Having everything that
+ * remains counts as green, and a list with nothing left stays neutral.
+ */
+function updatePreloadUI() {
+  let ready = bufferQueue.length;
+  let target = PRELOAD_AHEAD;
+  if (isReviewMode()) {
+    const ahead = reviewList
+      ? reviewList.slice(reviewIndex + 1, reviewIndex + 1 + PRELOAD_AHEAD)
+      : [];
+    ready = ahead.filter((id) => reviewCache.has(id)).length;
+    if (reviewList) target = ahead.length;
+  }
+  const pct = target ? (ready / target) * 100 : 0;
+  const text = `Preloaded posts: ${ready} / ${target}`;
+  els.preloadFill.style.strokeDashoffset = String(100 - pct);
+  els.preloadRing.classList.toggle("empty", ready === 0 && target > 0);
+  els.preloadRing.classList.toggle("low", ready > 0 && ready <= 2 && ready < target);
+  els.preloadRing.setAttribute("aria-label", text);
+  els.preloadRingTitle.textContent = text;
+}
+
+/**
  * Top the buffer queue back up to PRELOAD_AHEAD posts.
  *
  * Fetches are sequential on purpose: each /api/next call excludes everything
@@ -593,6 +624,7 @@ function renderPost(data) {
  */
 function preloadNext() {
   if (isReviewMode()) return preloadReviewAhead();
+  updatePreloadUI();  // the caller may have just taken a post
   // The guard is a plain boolean, not `bufferFilling`. A pass that finds the
   // queue already full never awaits, so its `finally` would run before the
   // promise could be assigned — leaving a non-null `bufferFilling` behind and
@@ -610,6 +642,7 @@ function preloadNext() {
         if (epoch !== bufferEpoch) return;
         if (!result.data) return;
         bufferQueue.push(result.data);
+        updatePreloadUI();
       }
     } finally {
       bufferFillBusy = false;
@@ -643,6 +676,7 @@ function preloadReviewAhead() {
         if (epoch !== reviewEpoch) return;   // list changed under us
         if (!result.data) continue;          // dead/deleted post — skip it
         reviewCache.set(postId, { data: result.data, img: result.img });
+        updatePreloadUI();
       }
     } finally {
       reviewFillBusy = false;
@@ -880,6 +914,7 @@ function invalidateBuffer() {
   // bufferFillBusy is deliberately left alone: a pass may still be awaiting a
   // response, and starting a second one alongside it would race. It clears
   // itself, and the next navigation kicks off a fresh fill.
+  updatePreloadUI();
 }
 
 /** Same, for the review-mode cache — used when the review list changes. */
@@ -887,6 +922,7 @@ function invalidateReviewCache() {
   reviewCache = new Map();
   reviewFilling = null;
   reviewEpoch++;
+  updatePreloadUI();
 }
 
 function updateOverrideUI() {

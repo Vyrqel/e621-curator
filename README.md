@@ -188,6 +188,9 @@ Startup flags (combine freely with the above):
   re-ingest and tag-cache re-reduce.
 - **Connection indicator** — live/scanning/initializing dot; the whole theme
   shifts when the server is unreachable or busy.
+- **Preload ring** — small circle next to the connection indicator; fills as
+  upcoming posts finish loading: red at none ready, amber at 1–2, green
+  above that. Hover for the count.
 - **Primed counter** — stats bar shows how many scanner-discovered new posts
   are waiting; decrements as you review them.
 - **Relations panel** — parent, children and pool links for the current post,
