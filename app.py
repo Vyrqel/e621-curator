@@ -225,6 +225,6 @@ if __name__ == "__main__":
     reconcile_additions_files()
     adopt_bare_queries()
     check_blacklist_change()
-    start_maintenance(first=True, sync_favs=args.sync_favorites)
+    start_maintenance(sync_favs=args.sync_favorites)
     start_tag_graph_sync()
     app.run(host=args.host, port=args.port, debug=False)

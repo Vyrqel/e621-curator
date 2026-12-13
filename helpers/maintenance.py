@@ -1,6 +1,5 @@
 import threading
 import time
-from contextlib import nullcontext
 
 import requests
 
@@ -90,7 +89,7 @@ def sync_favorites():
 _maintenance_lock = threading.Lock()
 
 
-def _maintenance_pass(first=False, sync_favs=True):
+def _maintenance_pass(sync_favs=True):
     """One-shot: sync favorites, then backfill tag caches, then exit.
 
     Strictly ordered — the backfill's uncached set is only complete once the
@@ -104,7 +103,7 @@ def _maintenance_pass(first=False, sync_favs=True):
         log.info("Maintenance: already running — skipping duplicate launch.")
         return
     try:
-        with server_busy() if first else nullcontext():
+        with server_busy():
             if sync_favs:
                 log.info("Favorites sync: activating.")
                 try:
@@ -128,11 +127,11 @@ def _maintenance_pass(first=False, sync_favs=True):
         _maintenance_lock.release()
 
 
-def start_maintenance(first=False, sync_favs=True):
+def start_maintenance(sync_favs=True):
     """Launch the favorites-sync → tag-backfill chain on its own thread."""
     t = threading.Thread(
         target=_maintenance_pass,
-        kwargs={"first": first, "sync_favs": sync_favs},
+        kwargs={"sync_favs": sync_favs},
         daemon=True,
         name="maintenance",
     )

@@ -17,7 +17,7 @@ from .e6api import (
 )
 from .maintenance import _maintenance_pass
 from .posts import expand_child_metatag, find_deleted_post_ids, mark_post_seen
-from .runtime import app, log, server_status
+from .runtime import app, log, server_busy, server_status
 from .scanner import _scan_exhausted_queries, clear_all_page1_cache
 from .search import (
     _build_post_response,
@@ -808,16 +808,17 @@ def api_force_rescan():
     log.info(f"Force rescan: cleared page1 cache for {cleared} queries.")
 
     def _do_scan():
-        try:
-            _scan_exhausted_queries()
-        except Exception as e:
-            log.error(f"Force rescan error: {e}")
-        # Re-run maintenance in order: favorites sync first, then backfill.
-        _maintenance_pass()
-        try:
-            rebuild_tag_data()
-        except Exception as e:
-            log.error(f"Force rescan tag graph/re-reduce error: {e}")
+        with server_busy():
+            try:
+                _scan_exhausted_queries()
+            except Exception as e:
+                log.error(f"Force rescan error: {e}")
+            # Re-run maintenance in order: favorites sync first, then backfill.
+            _maintenance_pass()
+            try:
+                rebuild_tag_data()
+            except Exception as e:
+                log.error(f"Force rescan tag graph/re-reduce error: {e}")
 
     threading.Thread(target=_do_scan, daemon=True).start()
     return jsonify({

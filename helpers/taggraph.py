@@ -42,7 +42,7 @@ from .config import (
 )
 from .database import db, run_vacuum
 from .e6api import _session, rate_limit
-from .runtime import _log_next, log
+from .runtime import _log_next, log, server_busy
 from .tagcodec import (
     _get_varint,
     _put_varint,
@@ -1493,34 +1493,37 @@ def _tag_graph_loop():
     first_pass = True
     while True:
         log.info("Tag export refresh: activating.")
-        try:
-            changed = refresh_tag_graph() is not None
-        except Exception as e:
-            log.error(f"Tag export refresh: failed: {e}")
-            changed = False
+        # One block for the whole pass, so the status doesn't flicker to live
+        # between steps.
+        with server_busy():
+            try:
+                changed = refresh_tag_graph() is not None
+            except Exception as e:
+                log.error(f"Tag export refresh: failed: {e}")
+                changed = False
 
-        # Whether or not the export moved, diff the exhausted set against it:
-        # on a fresh ingest this is the whole point, and on a restart it picks
-        # up any baseline cleared by a blacklist edit.
-        try:
-            from .scanner import run_export_diff
+            # Whether or not the export moved, diff the exhausted set against it:
+            # on a fresh ingest this is the whole point, and on a restart it picks
+            # up any baseline cleared by a blacklist edit.
+            try:
+                from .scanner import run_export_diff
 
-            run_export_diff()
-        except Exception as e:
-            log.error(f"Export diff: unhandled error: {e}")
+                run_export_diff()
+            except Exception as e:
+                log.error(f"Export diff: unhandled error: {e}")
 
-        if changed:
-            # A fresh ingest replaced the whole tags table and both graph
-            # blobs. Reclaim before going back to sleep.
-            run_vacuum()
+            if changed:
+                # A fresh ingest replaced the whole tags table and both graph
+                # blobs. Reclaim before going back to sleep.
+                run_vacuum()
 
-        if changed and not first_pass:
-            # Ride the nightly ingest to pick up favorites added or removed on
-            # e621 since the last sync. Skipped on the startup pass, which
-            # start_maintenance(first=True) already covers (or was told not to).
-            from .maintenance import start_maintenance
+            if changed and not first_pass:
+                # Ride the nightly ingest to pick up favorites added or removed on
+                # e621 since the last sync. Skipped on the startup pass, which
+                # app.py's own start_maintenance() already covers (or was told not to).
+                from .maintenance import start_maintenance
 
-            start_maintenance()
+                start_maintenance()
         first_pass = False
 
         if _local_csv:
