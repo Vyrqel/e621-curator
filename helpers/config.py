@@ -24,7 +24,6 @@ USER_AGENT = "e621-curator-beta/1.0 (by Vyrqel on e621)"
 
 # e621 rate limit is 2 req/sec. We aim for 1 req/sec to stay safe.
 MIN_REQUEST_INTERVAL = 1.0
-_server_state = {"status": "initializing"}  # "initializing" | "scanning" | "live"
 
 POSTS_PER_PAGE = 320  # e621 max
 MAX_PRIMED_ATTEMPTS = 8

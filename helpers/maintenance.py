@@ -1,12 +1,13 @@
 import threading
 import time
+from contextlib import nullcontext
 
 import requests
 
-from .config import POSTS_PER_PAGE, _server_state
+from .config import POSTS_PER_PAGE
 from .database import db
 from .e6api import fetch_posts
-from .runtime import E621_USERNAME, log
+from .runtime import E621_USERNAME, log, server_busy
 from .tagcache import _SmoothBar, backfill_tag_cache
 
 
@@ -103,28 +104,27 @@ def _maintenance_pass(first=False, sync_favs=True):
         log.info("Maintenance: already running — skipping duplicate launch.")
         return
     try:
-        if first:
-            _server_state["status"] = "initializing"
-        if sync_favs:
-            log.info("Favorites sync: activating.")
-            try:
-                sync_favorites()
-                log.info("Favorites sync: complete.")
-            except Exception as e:
-                log.error(f"Favorites sync: unhandled error: {e}")
-        else:
-            log.info("Favorites sync: skipped at startup (pass --sync-favorites to enable).")
+        with server_busy() if first else nullcontext():
+            if sync_favs:
+                log.info("Favorites sync: activating.")
+                try:
+                    sync_favorites()
+                    log.info("Favorites sync: complete.")
+                except Exception as e:
+                    log.error(f"Favorites sync: unhandled error: {e}")
+            else:
+                log.info(
+                    "Favorites sync: skipped at startup (pass --sync-favorites to enable)."
+                )
 
-        log.info("Tag backfill: activating.")
-        try:
-            backfill_tag_cache()
-            log.info("Tag backfill: complete.")
-        except Exception as e:
-            log.error(f"Tag backfill: unhandled error: {e}")
-        log.info("Maintenance: pass finished; thread terminating.")
+            log.info("Tag backfill: activating.")
+            try:
+                backfill_tag_cache()
+                log.info("Tag backfill: complete.")
+            except Exception as e:
+                log.error(f"Tag backfill: unhandled error: {e}")
+            log.info("Maintenance: pass finished; thread terminating.")
     finally:
-        if first and _server_state["status"] == "initializing":
-            _server_state["status"] = "live"
         _maintenance_lock.release()
 
 

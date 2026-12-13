@@ -20,6 +20,7 @@ locally in a compact binary format.
 ## What it does
 
 **Curation loop (the core):**
+
 1. Reads search queries from `queries.txt` (e621 URLs or raw tag strings).
 2. Picks a random query, fetches unseen results, shows one post at a time.
 3. Tracks seen post IDs in `curator.db` (SQLite) so they never come up again.
@@ -36,6 +37,7 @@ locally in a compact binary format.
    shown in green.
 
 **Background machinery:**
+
 - **Scanner** — driven by tag-export deltas, not a timer. The blanket periodic
   page-1 sweep is gone: when an exhausted query is recorded, so is its
   `post_count` at that moment, and `run_export_diff()` (fired from the tag-data
@@ -78,8 +80,8 @@ locally in a compact binary format.
   Favorites you toggle in the app are written locally and to e621 immediately,
   so the sync only matters for changes made on e621 directly.
 - **Tag backfill** — the second half of that same chain, fetches tags for any
-  locally-referenced post *missing* from the tag cache, batched via `id:a,b,c`
-  + `status:any`. It only ever touches the uncached subset, so an idle pass is
+  locally-referenced post *missing* from the tag cache, batched via
+  `id:a,b,c` + `status:any`. It only ever touches the uncached subset, so an idle pass is
   essentially free — one `COUNT` query and zero API calls. Real work only
   shows up for posts seen before the tag cache existed and for favorites
   synced off e621 (which arrive as just `post_id` + `favorited_at`); normal
@@ -186,7 +188,7 @@ Startup flags (combine freely with the above):
 - **Force rescan** — the ↺ button (confirm-before-fire) triggers an immediate
   exhausted-query rescan, then favorites sync + tag backfill, then a tag-graph
   re-ingest and tag-cache re-reduce.
-- **Connection indicator** — live/scanning/initializing dot; the whole theme
+- **Connection indicator** — live/busy dot; the whole theme
   shifts when the server is unreachable or busy.
 - **Preload ring** — small circle next to the connection indicator; fills as
   upcoming posts finish loading: red at none ready, amber at 1–2, green

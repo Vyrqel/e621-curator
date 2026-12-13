@@ -835,16 +835,14 @@ body.disconnected .conn-label {
   }
 }
 
-/* ---------- scanning / initializing state ---------- */
-body.status-scanning .conn-dot,
-body.status-initializing .conn-dot {
+/* ---------- busy state ---------- */
+body.status-busy .conn-dot {
   background: #e8c84a;
   box-shadow: 0 0 8px #e8c84a;
   animation: conn-pulse 1.6s ease-in-out infinite;
 }
 
-body.status-scanning .conn-label,
-body.status-initializing .conn-label {
+body.status-busy .conn-label {
   color: #e8c84a;
 }
 

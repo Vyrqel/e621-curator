@@ -1,5 +1,7 @@
 import logging
 import sys
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from flask import Flask
@@ -71,6 +73,35 @@ def _log_next(name, delay):
         f"{name}: next activation at {when:%Y-%m-%d %H:%M:%S %Z} "
         f"(in {delay / 60:.1f} min)."
     )
+
+
+# ---------- Server status ----------
+
+_busy_jobs = 0
+_busy_lock = threading.Lock()
+
+
+@contextmanager
+def server_busy():
+    """Report the server as busy for the duration of the block.
+
+    Counted rather than a plain flag because jobs overlap: at startup the
+    maintenance pass and the export diff run on separate threads, and whichever
+    finishes first must not report "live" while the other is still working.
+    """
+    global _busy_jobs
+    with _busy_lock:
+        _busy_jobs += 1
+    try:
+        yield
+    finally:
+        with _busy_lock:
+            _busy_jobs -= 1
+
+
+def server_status():
+    """Current status for the connection indicator: "busy" or "live"."""
+    return "busy" if _busy_jobs else "live"
 
 
 # ---------- Database ----------

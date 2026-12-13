@@ -6,7 +6,7 @@ import urllib.parse
 import requests
 from flask import jsonify, render_template, request
 
-from .config import ROOT, SUGGEST_LIMIT, TAG_CATEGORIES, _server_state
+from .config import ROOT, SUGGEST_LIMIT, TAG_CATEGORIES
 from .database import db
 from .e6api import (
     _auth,
@@ -17,7 +17,7 @@ from .e6api import (
 )
 from .maintenance import _maintenance_pass
 from .posts import expand_child_metatag, find_deleted_post_ids, mark_post_seen
-from .runtime import app, log
+from .runtime import app, log, server_status
 from .scanner import _scan_exhausted_queries, clear_all_page1_cache
 from .search import (
     _build_post_response,
@@ -792,7 +792,7 @@ def api_tags_suggest():
 
 @app.route("/api/ping")
 def api_ping():
-    return jsonify({"ok": True, "status": _server_state["status"]})
+    return jsonify({"ok": True, "status": server_status()})
 
 
 @app.route("/api/force_rescan", methods=["POST"])

@@ -1248,20 +1248,17 @@ refreshStats();
       if (r.ok) {
         const data = await r.json();
         const status = data.status ?? 'live';
-        document.body.classList.remove('disconnected', 'status-scanning', 'status-initializing');
-        if (status === 'scanning') {
-          document.body.classList.add('status-scanning');
-          label.textContent = 'scanning';
-        } else if (status === 'initializing') {
-          document.body.classList.add('status-initializing');
-          label.textContent = 'initializing';
+        document.body.classList.remove('disconnected', 'status-busy');
+        if (status === 'busy') {
+          document.body.classList.add('status-busy');
+          label.textContent = 'busy';
         } else {
           label.textContent = 'live';
         }
         return;
       }
     } catch (_) { }
-    document.body.classList.remove('status-scanning', 'status-initializing');
+    document.body.classList.remove('status-busy');
     document.body.classList.add('disconnected');
     label.textContent = 'dead';
   }

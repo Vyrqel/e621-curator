@@ -11,12 +11,11 @@ from .config import (
     QUERIES_FILE,
     RESCAN_BATCH_TAGS,
     TQDM_STEADY,
-    _server_state,
 )
 from .database import db, get_meta, set_meta
 from .e6api import fetch_posts, post_is_viewable
 from .posts import purge_deleted_post
-from .runtime import log
+from .runtime import log, server_busy
 from .store import (
     clear_all_post_count_snapshots,
     get_exhausted_queries,
@@ -341,8 +340,7 @@ def run_export_diff():
             log.info(f"Expunge: '{tags}' still has posts on e621 — left in place.")
 
     if dirty:
-        _server_state["status"] = "scanning"
-        try:
+        with server_busy():
             seen = get_seen_ids()
             blacklist = load_blacklist()
             for tags, count in tqdm(
@@ -361,8 +359,6 @@ def run_export_diff():
                             "SET post_count_at_exhaustion = ? WHERE query_hash = ?",
                             (count, query_hash(tags)),
                         )
-        finally:
-            _server_state["status"] = "live"
 
     return {"scanned": len(dirty), "skipped": skipped, "expunged": expunged}
 
@@ -396,8 +392,7 @@ def _scan_exhausted_queries():
     Routine scanning is driven by run_export_diff() off tag-export post_count
     deltas, so there is no freshness guard here.
     """
-    _server_state["status"] = "scanning"
-    try:
+    with server_busy():
         rows = get_exhausted_queries()
         if not rows:
             log.info("Scanner: no exhausted queries to check.")
@@ -416,8 +411,6 @@ def _scan_exhausted_queries():
             **TQDM_STEADY,
         ):
             _scan_batch(tags_list[i : i + RESCAN_BATCH_TAGS], seen, blacklist)
-    finally:
-        _server_state["status"] = "live"
 
 
 # The blanket page-1 sweep no longer runs on a timer. run_export_diff() drives
