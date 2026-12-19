@@ -3,7 +3,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .config import DB_BUSY_TIMEOUT, DB_PATH
+from .config import DB_BUSY_TIMEOUT, DB_PATH, ROOT
 from .runtime import log
 
 SCHEMA = """
@@ -33,22 +33,6 @@ CREATE TABLE IF NOT EXISTS preload_queue (
 CREATE TABLE IF NOT EXISTS favorites (
     post_id INTEGER PRIMARY KEY,
     favorited_at INTEGER NOT NULL
-);
-
--- Favorite changes made while favorites sync is off (--toggle-favorites-sync),
--- waiting to be sent to e621 when it's turned back on. One row per post, the
--- latest action wins: favorited 1 = favorite on e621, 0 = unfavorite.
-CREATE TABLE IF NOT EXISTS favorites_pending (
-    post_id INTEGER PRIMARY KEY,
-    favorited INTEGER NOT NULL,
-    changed_at INTEGER NOT NULL
-);
-
--- Locked posts: settled one way or the other, so review lists skip them
--- (pin mode, in the top-right menu, swaps in the button that sets them). Mirrored to locked.txt; see reconcile_locked_file.
-CREATE TABLE IF NOT EXISTS locked (
-    post_id INTEGER PRIMARY KEY,
-    locked_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS additions (
@@ -216,6 +200,39 @@ def _migrate_schema(conn):
         conn.executescript(SCHEMA)
         log.info("Schema: tag_chunks layout changed; store dropped for rebuild.")
 
+    _drop_removed_features(conn)
+
+
+# Leftovers of two features that were removed again (Dec 2026): pin mode's
+# locks (the `locked` table, mirrored to locked.txt) and favorites desync
+# (the `favorites_pending` queue and its `favorites_sync` app_meta switch).
+# Nothing reads them any more. Safe to delete this once every install has
+# started once since.
+_REMOVED_TABLES = ("locked", "favorites_pending")
+_REMOVED_META_KEYS = ("favorites_sync",)
+_REMOVED_FILES = ("locked.txt",)
+
+
+def _drop_removed_features(conn):
+    """Delete the data the removed pin/desync features left behind."""
+    present = {
+        r["name"]
+        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    for table in _REMOVED_TABLES:
+        if table in present:
+            conn.execute(f"DROP TABLE {table}")
+            log.info(f"Schema: dropped {table} (removed feature).")
+    if "app_meta" in present:
+        conn.executemany(
+            "DELETE FROM app_meta WHERE key = ?", [(k,) for k in _REMOVED_META_KEYS]
+        )
+    for name in _REMOVED_FILES:
+        path = ROOT / name
+        if path.exists():
+            path.unlink()
+            log.info(f"Removed {name} (removed feature).")
+
 
 def get_meta(key, default=None):
     with db() as conn:
@@ -232,22 +249,6 @@ def set_meta(key, value):
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, str(value)),
         )
-
-
-# app_meta key for the favorites-sync switch (--toggle-favorites-sync).
-# Absent means on, so existing installs keep syncing.
-_FAVORITES_SYNC_KEY = "favorites_sync"
-
-
-def favorites_sync_enabled():
-    """False once --toggle-favorites-sync has turned syncing off. While off,
-    favorites live only in the local table: nothing is sent to e621 and the
-    favorites sync never runs."""
-    return get_meta(_FAVORITES_SYNC_KEY, "1") == "1"
-
-
-def set_favorites_sync(enabled):
-    set_meta(_FAVORITES_SYNC_KEY, "1" if enabled else "0")
 
 
 @contextmanager

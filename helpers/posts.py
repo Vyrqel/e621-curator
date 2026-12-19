@@ -2,7 +2,7 @@ import re
 import time
 
 from .config import POSTS_PER_PAGE
-from .database import db, favorites_sync_enabled
+from .database import db
 from .e6api import _fetch_post_by_id, e621_unfavorite, fetch_posts
 from .runtime import log
 from .tagchunks import cached_ids, delete_blobs, load_blobs, put_blobs, replace_all
@@ -350,7 +350,6 @@ def purge_post(post_id):
     with _tag_ranks.lock, db() as conn:
         conn.execute("DELETE FROM seen WHERE post_id = ?", (post_id,))
         conn.execute("DELETE FROM favorites WHERE post_id = ?", (post_id,))
-        conn.execute("DELETE FROM favorites_pending WHERE post_id = ?", (post_id,))
         delete_blobs(conn, [post_id])
         conn.execute("DELETE FROM post_relations WHERE post_id = ?", (post_id,))
 
@@ -445,9 +444,7 @@ def purge_deleted_post(post_id, label, log_fn=None):
     they're rare and need visibility right away.
     """
     emit = log_fn if log_fn is not None else log.info
-    # With favorites sync off nothing will re-add the row, so the local purge
-    # sticks without touching e621 -- and e621 isn't ours to change then.
-    if _is_locally_favorited(post_id) and favorites_sync_enabled():
+    if _is_locally_favorited(post_id):
         try:
             e621_unfavorite(post_id)
         except Exception as e:

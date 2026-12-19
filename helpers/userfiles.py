@@ -6,7 +6,6 @@ from .config import (
     ADDITIONS_ARTISTS_FILE,
     ADDITIONS_CHARACTERS_FILE,
     BLACKLIST_FILE,
-    LOCKED_FILE,
     QUERIES_FILE,
     TAG_CATEGORIES,
 )
@@ -346,84 +345,6 @@ def reconcile_additions_files():
         log.info(
             f"Reconciled additions files: +{missing_artists} artists, "
             f"+{missing_characters} characters"
-        )
-
-
-_LOCKED_HEADER = (
-    "# locked.txt\n"
-    "# Locked posts. Review lists skip them; lock them in pin mode.\n"
-    "# One post ID per line. Lines starting with # are comments.\n\n"
-)
-
-
-def read_locked_file():
-    """Post IDs listed in locked.txt. Lines that aren't a bare integer are
-    ignored."""
-    if not LOCKED_FILE.exists():
-        return set()
-    ids = set()
-    for line in LOCKED_FILE.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.isdigit():
-            ids.add(int(line))
-    return ids
-
-
-def append_to_locked_file(post_ids):
-    """Append post IDs to locked.txt, skipping ones already there."""
-    existing = read_locked_file()
-    new = [pid for pid in dict.fromkeys(post_ids) if pid not in existing]
-    if not new:
-        return
-    text = LOCKED_FILE.read_text(encoding="utf-8") if LOCKED_FILE.exists() else _LOCKED_HEADER
-    if text and not text.endswith("\n"):
-        text += "\n"
-    LOCKED_FILE.write_text(text + "".join(f"{pid}\n" for pid in new), encoding="utf-8")
-
-
-def remove_from_locked_file(post_id):
-    """Remove a post ID from locked.txt. Comments and other lines are kept."""
-    if not LOCKED_FILE.exists():
-        return
-    kept = [
-        line
-        for line in LOCKED_FILE.read_text(encoding="utf-8").splitlines()
-        if line.strip() != str(post_id)
-    ]
-    LOCKED_FILE.write_text("\n".join(kept) + "\n", encoding="utf-8")
-
-
-def load_locked_ids():
-    """Every locked post ID: the locked table plus locked.txt, so IDs pasted
-    into the file while the server runs count straight away."""
-    with db() as conn:
-        ids = {r["post_id"] for r in conn.execute("SELECT post_id FROM locked")}
-    return ids | read_locked_file()
-
-
-def reconcile_locked_file():
-    """On startup, make the locked table and locked.txt agree: IDs added to
-    the file by hand go into the table, and table rows missing from the file
-    are appended to it. Removing an ID therefore means removing it from both
-    (the unlock button does), the same as the additions files."""
-    in_file = read_locked_file()
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT post_id FROM locked ORDER BY locked_at ASC, post_id ASC"
-        ).fetchall()
-        in_db = [r["post_id"] for r in rows]
-        to_db = in_file - set(in_db)
-        now = int(time.time())
-        conn.executemany(
-            "INSERT OR IGNORE INTO locked (post_id, locked_at) VALUES (?, ?)",
-            [(pid, now) for pid in sorted(to_db)],
-        )
-    to_file = [pid for pid in in_db if pid not in in_file]
-    append_to_locked_file(to_file)
-    if to_db or to_file:
-        log.info(
-            f"Reconciled locked.txt: +{len(to_db)} into the db, "
-            f"+{len(to_file)} into the file"
         )
 
 

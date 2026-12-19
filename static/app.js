@@ -13,8 +13,6 @@ const els = {
   tagsCharacters: $("tags-characters"),
   btnNext: $("btn-next"),
   btnFav: $("btn-fav"),
-  pinMode: $("pin-mode"),
-  favBadge: $("fav-badge"),
   menuBtn: $("menu-btn"),
   menuPanel: $("menu-panel"),
   btnBack: $("btn-back"),
@@ -82,8 +80,6 @@ async function refreshStats() {
     els.statSeen.textContent = s.seen.toLocaleString();
     els.statFav.textContent = s.favorites.toLocaleString();
     els.statAdd.textContent = s.additions.toLocaleString();
-    const statLocked = $("stat-locked");
-    if (statLocked) statLocked.textContent = s.locked.toLocaleString();
     els.statQueries.textContent = s.queries.toLocaleString();
     els.statBlacklist.textContent = s.blacklist.toLocaleString();
     els.statExhausted.textContent = s.exhausted.toLocaleString();
@@ -140,76 +136,12 @@ document.addEventListener("click", (e) => {
 
 function setFavoriteState(isFavorited) {
   if (armed && armed.el === els.btnFav) disarm();
-  els.btnFav.classList.remove("is-locked");
-  els.btnFav.title = "Favorite (F)";
   if (isFavorited) {
     els.btnFav.classList.add("is-favorited");
     els.favLabel.textContent = "favorited";
   } else {
     els.btnFav.classList.remove("is-favorited");
     els.favLabel.textContent = "favorite";
-  }
-}
-
-// Pin mode (switch in the top-right menu, remembered per browser): the
-// favorite button locks/unlocks instead. Locked posts are left out of review
-// lists either way -- this only changes what the button does.
-const PIN_MODE_KEY = "pinMode";
-let pinMode = localStorage.getItem(PIN_MODE_KEY) === "1";
-
-/** Point the F button at favoriting or locking, showing the current post's state. */
-function applyButtonMode() {
-  els.btnFav.classList.toggle("btn-lock", pinMode);
-  els.favBadge.hidden = !(pinMode && current && current.is_favorited);
-  if (pinMode) setLockState(!!(current && current.is_locked));
-  else setFavoriteState(!!(current && current.is_favorited));
-}
-
-function setPinMode(on) {
-  pinMode = on;
-  localStorage.setItem(PIN_MODE_KEY, on ? "1" : "0");
-  els.pinMode.checked = on;
-  applyButtonMode();
-}
-
-function setLockState(isLocked) {
-  if (armed && armed.el === els.btnFav) disarm();
-  els.btnFav.classList.remove("is-favorited");
-  els.btnFav.classList.toggle("is-locked", isLocked);
-  els.favLabel.textContent = isLocked ? "locked" : "lock";
-  els.btnFav.title = isLocked
-    ? "Unlock: include in later reviews again (F)"
-    : "Lock: skip in later reviews (F)";
-}
-
-/** Same as syncCachedFavorite, for the lock state. */
-function syncCachedLock(postId, locked) {
-  if (current && current.id === postId) current.is_locked = locked;
-  for (const p of bufferQueue) if (p && p.id === postId) p.is_locked = locked;
-  const entry = reviewCache.get(postId);
-  if (entry) entry.data.is_locked = locked;
-}
-
-async function toggleLock() {
-  if (!current) return;
-  const postId = current.id;
-  const isLocked = els.btnFav.classList.contains("is-locked");
-  try {
-    const r = await fetch(isLocked ? "/api/unlock" : "/api/lock", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ post_id: postId }),
-    });
-    const data = await r.json();
-    if (data.ok) {
-      syncCachedLock(postId, !isLocked);
-      if (pinMode && current && current.id === postId) setLockState(!isLocked);
-      refreshStats();
-    } else {
-      console.error("Lock toggle failed:", data.reason);
-    }
-  } catch (e) {
-    console.error(e);
   }
 }
 
@@ -620,7 +552,6 @@ function buildRelationRows(rel, failOpen, skipPosts = false) {
       a.href = link.url;
       a.textContent = link.text;
       if (link.favorited) {
-        // Same heart as the pin-mode badge beside the post number.
         const heart = document.createElement("span");
         heart.className = "relation-fav";
         heart.textContent = " ♥";
@@ -718,7 +649,7 @@ function renderPost(data) {
   renderTags(els.tagsCharacters, data.characters, "character");
   els.meta.hidden = false;
 
-  applyButtonMode();
+  setFavoriteState(!!data.is_favorited);
 
   if (data.is_review) {
     // Index navigation is managed externally; just keep the counter UI fresh
@@ -1082,7 +1013,6 @@ async function goBack() {
 }
 
 async function toggleFavorite() {
-  if (pinMode) return toggleLock();
   if (!current) return;
   const isFavorited = els.btnFav.classList.contains("is-favorited");
   if (isFavorited && !confirmStep(
@@ -1417,7 +1347,7 @@ document.addEventListener("keydown", (e) => {
 
 refreshStats();
 
-// ---------- Top-right menu: pin mode + stats ----------
+// ---------- Top-right stats menu ----------
 function setMenuOpen(open) {
   els.menuPanel.hidden = !open;
   els.menuBtn.setAttribute("aria-expanded", String(open));
@@ -1436,11 +1366,6 @@ document.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !els.menuPanel.hidden) setMenuOpen(false);
 });
-els.pinMode.addEventListener("change", () => {
-  setPinMode(els.pinMode.checked);
-  els.pinMode.blur();  // same reason as the menu button
-});
-setPinMode(pinMode);
 
 // ---------- Force rescan button (confirm pattern) ----------
 (function initRescanButton() {

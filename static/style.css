@@ -90,7 +90,7 @@ body {
   font-style: italic;
 }
 
-/* ---------- menu (top right): pin mode + stats ---------- */
+/* ---------- stats menu (top right) ---------- */
 
 .menu {
   position: relative;
@@ -131,21 +131,6 @@ body {
 
 .menu-section {
   padding: 12px 14px;
-}
-
-.menu-section + .menu-section {
-  border-top: 1px solid var(--line);
-}
-
-.menu-hint {
-  margin: 6px 0 0;
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--ink-mute);
-}
-
-.pin-toggle:has(input[type="checkbox"]:checked) {
-  color: var(--accent);
 }
 
 .stats {
@@ -601,27 +586,6 @@ body {
   line-height: 1.5;
 }
 
-.post-line {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
-
-/* Pin mode: the F button shows the lock, so favorite status shows here. */
-.fav-badge {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--warm);
-  border: 1px solid rgba(255, 179, 138, 0.4);
-  background: rgba(255, 179, 138, 0.08);
-  border-radius: var(--r-sm);
-  padding: 1px 6px;
-  white-space: nowrap;
-}
-
 a.meta-value {
   color: var(--accent);
   text-decoration: none;
@@ -809,23 +773,6 @@ a.meta-value:hover {
 
 .btn-fav.is-favorited:hover {
   background: rgba(255, 179, 138, 0.15);
-}
-
-/* Pin mode (menu): the same button locks/unlocks, in the accent colour so it never
-   reads as a favorite. */
-.btn-lock:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.btn-lock.is-locked {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: rgba(184, 163, 255, 0.08);
-}
-
-.btn-lock.is-locked:hover {
-  background: rgba(184, 163, 255, 0.15);
 }
 
 /* ---------- sys-controls (rescan + connection indicator) ---------- */
@@ -1041,7 +988,7 @@ body.disconnected .meta-value a {
   color: var(--ok);
 }
 
-/* Favorited parent/child posts: the heart from the pin-mode .fav-badge. */
+/* Favorited parent/child posts. */
 .relation-fav {
   color: var(--warm);
 }

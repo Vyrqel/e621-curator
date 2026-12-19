@@ -79,8 +79,7 @@ locally in a compact binary format.
   `--sync-favorites` — enumerating a large favorites list is slow, and the
   maintenance chain still runs the tag backfill on its own at startup.
   Favorites you toggle in the app are written locally and to e621 immediately,
-  so the sync only matters for changes made on e621 directly. All of this is
-  switched off by `--toggle-favorites-sync` (see Run). The listing
+  so the sync only matters for changes made on e621 directly. The listing
   returns full posts, so the sync also refreshes the cached tags and relations
   of every favorite at no extra request cost. Everything is collected in
   memory first, then written in one packed pass once the tag list is loaded.
@@ -151,13 +150,6 @@ again to remove it (after confirming) from both the additions and
 filed into the matching list on startup and after each tag-data refresh,
 using the categories from the tag export.
 
-**locked.txt** — posts review mode skips. One post ID per line, `#` for
-comments. The pin mode lock button appends to it and the unlock button removes from
-it. IDs you add by hand are imported into the db on startup, and they take
-effect straight away while the server is running. To unlock a post, use the
-button: deleting the line by hand while the db still has the lock brings the
-line back on the next startup, the same as the additions files.
-
 ## Run
 
 ```bash
@@ -171,20 +163,6 @@ Startup flags (combine freely with the above):
 
 - `--sync-favorites` — run a full favorites sync at startup. Off by default;
   favorites otherwise re-sync after each tag-export ingest and on ↺ rescan.
-- `--toggle-favorites-sync` — switch favorites syncing with e621 off or on,
-  then start as usual. The setting is saved in the db and lasts until toggled
-  again. While it's off, favoriting and unfavoriting only change the local
-  `favorites` table and are queued in `favorites_pending` (latest change per
-  post). The favorites sync never runs (`--sync-favorites` is ignored),
-  deleted-post purges don't un-favorite on e621, and the stats in the menu
-  say "local favorites". Turning it back on fetches your e621 favorites, shows
-  what will be favorited/unfavorited on e621 and what will change locally,
-  and asks you to type `sync` or `push`, like `--purge`. Both send the queued
-  changes to e621. `sync` then turns sync on and runs a full sync, which picks
-  up anything changed on e621 directly in the meantime. `push` stops there:
-  nothing is pulled, sync stays off, and new changes queue up again. If any
-  change fails to send, sync stays off and the failed changes stay queued for
-  the next attempt.
 - `--no-resume` — skip resuming an interrupted `--refresh-tags` sweep and
   discard its checkpoint.
 - `--local-csv` — use copies of the tag exports in `./csv` instead of
@@ -213,23 +191,8 @@ Startup flags (combine freely with the above):
   mirrored into the preloaded copies, so stepping away and back keeps the
   state you set.
 - **History** — step backward/forward through the session's serve history.
-- **Menu (☰, top right)** — the stats (queries, blacklist, seen, favorites,
-  additions, locked, exhausted, primed), refreshed each time it opens, and
-  the **pin mode** switch.
-- **Pin mode** — switched on in the menu, remembered by the browser. The
-  favorite button (`F`) becomes a lock/unlock button, and a ♥ favorited
-  badge beside the post number shows favorite status instead. Review mode leaves
-  locked posts out, so once you've decided a post will never be favorited or
-  unfavorited, it stops coming back in later reviews. Locks are stored in
-  the `locked` table and mirrored to `locked.txt`. A locked post already in
-  the open review list stays there until the list is rebuilt (toggling review
-  mode or changing the override does this). Pin mode only swaps the button:
-  locks, and the `meta:locked` filter, apply whether it's on or off. In
-  review mode the override bar takes `meta:locked` to show only locked posts,
-  or `-meta:locked` for only unlocked ones (the default), and both combine
-  with other terms (`meta:locked fav:me`). Outside review mode `meta:locked`
-  is refused, since locked posts are always already seen, and `-meta:locked`
-  changes nothing there.
+- **Stats menu (☰, top right)** — queries, blacklist, seen, favorites,
+  additions, exhausted and primed counts, refreshed each time it opens.
 - **Force rescan** — the ↺ button (confirm-before-fire) triggers an immediate
   exhausted-query rescan, then favorites sync + tag backfill, then a tag-graph
   re-ingest and tag-cache re-reduce.
@@ -239,7 +202,7 @@ Startup flags (combine freely with the above):
   upcoming posts finish loading: red at none ready, amber at 1–2, green
   above that. Hover for the count. While you step through history it keeps
   counting the new posts waiting at the end of it.
-- **Primed counter** — the menu's stats show how many scanner-discovered new posts
+- **Primed counter** — the stats menu shows how many scanner-discovered new posts
   are waiting; decrements as you review them.
 - **Relations panel** — parent, children and pool links for the current post,
   opening on e621 in a new tab. Parent/child links are checked against e621
@@ -264,7 +227,7 @@ Startup flags (combine freely with the above):
 ## Keyboard shortcuts
 
 - `Space` — next post
-- `F` — toggle favorite (in pin mode: toggle lock)
+- `F` — toggle favorite
 - `B` — previous (history)
 - In the override bar: `↓`/`↑` move through suggestions, `Tab`/`Enter` accept,
   `Esc` dismisses.
@@ -285,9 +248,6 @@ All in `curator.db`:
   favorite in the app; reconciled with e621 by the favorites sync.
 - `additions` — the artist/character additions lists, mirrored to the two text
   files.
-- `locked` — locked posts (pin mode), mirrored to `locked.txt`.
-- `favorites_pending` — favorite changes made while favorites sync is off,
-  sent to e621 when it's turned back on.
 - `post_relations` — parent ID, child IDs and pool IDs per post. Children and
   pools are comma-separated ID lists (e621 hands them over as whole lists and
   they're only ever read that way); `parent_id` gets its own indexed column
@@ -364,7 +324,6 @@ tag cache, not your e621-side favorites.)
 - `GET /api/previous`, `GET /api/history_forward` — history navigation.
 - `POST /api/favorite`, `POST /api/unfavorite` — favoriting (hits e621 too).
 - `POST /api/addition`, `POST /api/addition/remove` — additions lists.
-- `POST /api/lock`, `POST /api/unlock` — locks (`{"post_id": N}`).
 - `GET /api/relations/status?ids=1,2,3` — which of the given post IDs are
   deleted (or gone) on e621 and which are in seen history, as
   `{"deleted": [...], "seen": [...]}`. Backs the relations panel; a failed
@@ -523,8 +482,7 @@ pass through untouched.
   `status:deleted` history (capped at 25 pages) purging any locally-held IDs.
   Order matters — once the row is gone nothing would ever revisit the tag. The
   purge goes through `purge_deleted_post()`, so anything still favorited is
-  un-favorited on e621 first and the favorites sync can't resurrect it
-  (skipped while favorites sync is off, when nothing can resurrect it).
+  un-favorited on e621 first and the favorites sync can't resurrect it.
 - Werkzeug per-request logging is filtered out; everything else logs to
   stdout. Restart the process manually after edits — startup runs DB
   maintenance (`init_db` → schema/migrations → purge/canonicalize) and kicks

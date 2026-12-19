@@ -32,19 +32,8 @@ Data files (curator.db, queries.txt, the CSV dumps) stay beside this file.
 import argparse
 import logging
 
-from helpers.database import (
-    favorites_sync_enabled,
-    init_db,
-    run_vacuum,
-    set_favorites_sync,
-)
-from helpers.maintenance import (
-    _enumerate_e621_favorites,
-    pending_favorite_count,
-    push_pending_favorites,
-    reenable_preview,
-    start_maintenance,
-)
+from helpers.database import init_db, run_vacuum
+from helpers.maintenance import start_maintenance
 from helpers.posts import find_seen_posts_with_tag, purge_seen_posts
 from helpers.runtime import TqdmLoggingHandler, app, log
 from helpers.scanner import check_blacklist_change
@@ -60,7 +49,6 @@ from helpers.userfiles import (
     find_additions_with_tag,
     find_queries_with_tag,
     reconcile_additions_files,
-    reconcile_locked_file,
     remove_additions_with_tag,
     remove_queries_with_tag,
 )
@@ -110,17 +98,6 @@ if __name__ == "__main__":
         help="Sync favorites from e621 at startup. Off by default (the tag "
         "backfill still runs); favorites are otherwise re-synced after each "
         "automatic tag-export refresh and on a client-triggered rescan.",
-    )
-    parser.add_argument(
-        "--toggle-favorites-sync",
-        action="store_true",
-        help="Switch favorites syncing with e621 off or on, then start as "
-        "usual. The setting is saved, so it stays until toggled again. While "
-        "off, favoriting and unfavoriting only change the local db and the "
-        "favorites sync never runs; the changes are queued instead. Running "
-        "it again shows what will change and asks you to type 'sync' (send "
-        "the queued changes to e621, turn sync on and sync) or 'push' (only "
-        "send them; sync stays off).",
     )
     parser.add_argument(
         "--rebuild-tag-data",
@@ -244,78 +221,10 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     init_db()
-    reenabled = False
-    if args.toggle_favorites_sync:
-        if favorites_sync_enabled():
-            set_favorites_sync(False)
-            log.info(
-                "Favorites sync is now OFF: favorites are kept locally and "
-                "queued for e621. Run with --toggle-favorites-sync again to "
-                "send them, with or without turning syncing back on."
-            )
-        else:
-            # The preview needs the whole e621 listing, which can take a
-            # while to page through, so say up front that this is the
-            # confirmation step and nothing has changed yet.
-            queued = pending_favorite_count()
-            print(
-                "\nFavorites sync is off. Sending queued changes or turning it back on needs confirmation."
-                f"\n{queued} local change(s) are queued for e621."
-                "\nFetching your e621 favorites to preview the sync; nothing "
-                "changes until you confirm.\n",
-                flush=True,
-            )
-            favorites = _enumerate_e621_favorites()
-            if favorites is None:
-                log.error(
-                    "Couldn't fetch your e621 favorites to preview the sync; "
-                    "favorites sync stays off."
-                )
-                raise SystemExit(1)
-            plan = reenable_preview(favorites)
-            print("Either choice sends your queued changes to e621:")
-            print(f"  - favorite {len(plan['push_fav'])} post(s) on e621 (favorited here while sync was off)")
-            print(f"  - unfavorite {len(plan['push_unfav'])} post(s) on e621 (unfavorited here while sync was off)")
-            print("'sync' then turns favorites sync back on and syncs, which will:")
-            print(f"  - add {len(plan['pull_add'])} local favorite(s) made on e621 directly")
-            print(f"  - remove {len(plan['pull_remove'])} local favorite(s) removed on e621 directly")
-            print("'push' stops there: nothing is pulled and favorites sync stays off.")
-            print("Both change your e621 account.")
-            try:
-                answer = input("Type 'sync' or 'push' to confirm: ")
-            except (EOFError, KeyboardInterrupt):
-                answer = ""
-            answer = answer.strip().lower()
-            if answer not in ("sync", "push"):
-                log.info("Cancelled; favorites sync stays off.")
-                raise SystemExit(1)
-            failed = push_pending_favorites(favorites)
-            if failed:
-                log.error(
-                    f"{failed} change(s) couldn't be sent to e621; they're still "
-                    f"queued and favorites sync stays off. Run with "
-                    f"--toggle-favorites-sync again to retry."
-                )
-                raise SystemExit(1)
-            if answer == "sync":
-                set_favorites_sync(True)
-                reenabled = True
-                log.info("Favorites sync is now ON; syncing with e621 at startup.")
-            else:
-                log.info(
-                    "Queued changes sent to e621. Favorites sync stays off; new "
-                    "changes are queued again."
-                )
-    elif not favorites_sync_enabled():
-        log.info("Favorites sync is off: favorites are local only.")
-        if args.sync_favorites:
-            log.warning("--sync-favorites ignored while favorites sync is off.")
-
     resume_interrupted_refresh(cancel=args.no_resume)
     reconcile_additions_files()
-    reconcile_locked_file()
     adopt_bare_queries()
     check_blacklist_change()
-    start_maintenance(sync_favs=args.sync_favorites or reenabled)
+    start_maintenance(sync_favs=args.sync_favorites)
     start_tag_graph_sync()
     app.run(host=args.host, port=args.port, debug=False)

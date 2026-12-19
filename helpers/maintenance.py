@@ -2,11 +2,10 @@ import threading
 import time
 
 import requests
-from tqdm import tqdm
 
-from .config import POSTS_PER_PAGE, TQDM_STEADY
-from .database import db, favorites_sync_enabled
-from .e6api import _auth, e621_favorite, e621_unfavorite, fetch_favorites
+from .config import POSTS_PER_PAGE
+from .database import db
+from .e6api import _auth, fetch_favorites
 from .posts import cache_posts_bulk
 from .runtime import log, server_busy
 from .tagcache import _SmoothBar, backfill_tag_cache
@@ -69,99 +68,6 @@ def _enumerate_e621_favorites():
     return favorites
 
 
-def favorites_sync_diff(favorites):
-    """(to_add, to_remove) that syncing against `favorites` (as returned by
-    _enumerate_e621_favorites) would apply to the local table."""
-    with db() as conn:
-        local_ids = {r["post_id"] for r in conn.execute("SELECT post_id FROM favorites")}
-    e621_ids = set(favorites)
-    return e621_ids - local_ids, local_ids - e621_ids
-
-
-# ---------- Favorites sync off (--toggle-favorites-sync) ----------
-
-
-def record_pending_favorite(conn, post_id, favorited):
-    """Remember a favorite change made while sync is off, to send to e621
-    when it's turned back on. The latest change per post wins."""
-    conn.execute(
-        "INSERT INTO favorites_pending (post_id, favorited, changed_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(post_id) DO UPDATE SET favorited = excluded.favorited, "
-        "changed_at = excluded.changed_at",
-        (post_id, 1 if favorited else 0, int(time.time())),
-    )
-
-
-def _pending_favorites():
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT post_id, favorited FROM favorites_pending ORDER BY changed_at, post_id"
-        ).fetchall()
-    return [(r["post_id"], bool(r["favorited"])) for r in rows]
-
-
-def pending_favorite_count():
-    with db() as conn:
-        return conn.execute("SELECT COUNT(*) FROM favorites_pending").fetchone()[0]
-
-
-def reenable_preview(favorites):
-    """What turning sync back on would do, given the e621 listing.
-
-    Pending changes are pushed first, then the normal sync makes the local
-    table match e621. So a post e621 lacks is only removed locally if it
-    wasn't favorited locally while sync was off, and the same goes the other
-    way for unfavorites. Returns lists of post IDs:
-        push_fav / push_unfav : changes to send to e621
-        pull_add / pull_remove : local changes the sync will then make
-    """
-    pending = dict(_pending_favorites())
-    with db() as conn:
-        local = {r["post_id"] for r in conn.execute("SELECT post_id FROM favorites")}
-    remote = set(favorites)
-    push_fav = sorted(p for p, fav in pending.items() if fav and p not in remote)
-    push_unfav = sorted(p for p, fav in pending.items() if not fav and p in remote)
-    after = (remote | set(push_fav)) - set(push_unfav)
-    return {
-        "push_fav": push_fav,
-        "push_unfav": push_unfav,
-        "pull_add": sorted(after - local),
-        "pull_remove": sorted(local - after),
-    }
-
-
-def push_pending_favorites(favorites):
-    """Send pending favorite changes to e621, oldest first. Changes e621
-    already matches (per `favorites`, the listing the preview used) are just
-    cleared. Each one is dropped from favorites_pending as it lands, so a
-    failure part-way leaves only the rest to retry. Returns the number that
-    failed."""
-    remote = set(favorites)
-    pending = []
-    with db() as conn:
-        for post_id, favorited in _pending_favorites():
-            if favorited == (post_id in remote):
-                conn.execute("DELETE FROM favorites_pending WHERE post_id = ?", (post_id,))
-            else:
-                pending.append((post_id, favorited))
-    failed = 0
-    for post_id, favorited in tqdm(
-        pending, desc="Favorites: pushing to e621", unit="post", **TQDM_STEADY
-    ):
-        try:
-            (e621_favorite if favorited else e621_unfavorite)(post_id)
-        except requests.RequestException as e:
-            log.warning(
-                f"Favorites: couldn't {'favorite' if favorited else 'unfavorite'} "
-                f"post {post_id} on e621: {e}"
-            )
-            failed += 1
-            continue
-        with db() as conn:
-            conn.execute("DELETE FROM favorites_pending WHERE post_id = ?", (post_id,))
-    return failed
-
-
 def sync_favorites():
     """Sync local favorites table with e621. Full replace semantics:
     - Insert any e621 favorites not in local DB
@@ -182,7 +88,12 @@ def sync_favorites():
     if favorites:
         cache_posts_bulk(favorites.values())
 
-    to_add, to_remove = favorites_sync_diff(favorites)
+    with db() as conn:
+        local_rows = conn.execute("SELECT post_id FROM favorites").fetchall()
+    local_ids = {r["post_id"] for r in local_rows}
+
+    to_add = e621_ids - local_ids
+    to_remove = local_ids - e621_ids
 
     now = int(time.time())
     with db() as conn:
@@ -214,20 +125,14 @@ def _maintenance_pass(sync_favs=True):
     thread terminates when done; it is re-launched at startup, after a
     client-triggered rescan, and after each fresh tag-export ingest rather
     than sleeping on a timer. `sync_favs=False` runs the backfill alone;
-    startup does this unless --sync-favorites is given. The sync is also
-    skipped whenever --toggle-favorites-sync has turned it off.
+    startup does this unless --sync-favorites is given.
     """
     if not _maintenance_lock.acquire(blocking=False):
         log.info("Maintenance: already running — skipping duplicate launch.")
         return
     try:
         with server_busy():
-            if not favorites_sync_enabled():
-                log.info(
-                    "Favorites sync: off (favorites are local only; "
-                    "--toggle-favorites-sync turns it back on)."
-                )
-            elif sync_favs:
+            if sync_favs:
                 log.info("Favorites sync: activating.")
                 try:
                     sync_favorites()

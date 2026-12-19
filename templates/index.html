@@ -48,24 +48,14 @@
     </div>
     <div class="menu" id="menu">
       <button class="menu-btn" id="menu-btn" aria-haspopup="true" aria-expanded="false"
-        aria-controls="menu-panel" title="Settings and stats">☰</button>
+        aria-controls="menu-panel" title="Stats">☰</button>
       <div class="menu-panel" id="menu-panel" hidden>
-        <div class="menu-section">
-          <label class="override-toggle pin-toggle"
-            title="F locks/unlocks posts instead of favoriting them. Locked posts are skipped in review either way.">
-            <input type="checkbox" id="pin-mode">
-            <span>pin mode</span>
-          </label>
-          <p class="menu-hint">F locks posts instead of favoriting. Locked posts are skipped in review.</p>
-        </div>
         <dl class="menu-section stats" id="stats">
           <div><dt>queries</dt><dd id="stat-queries">{{ query_count }}</dd></div>
           <div><dt>blacklist</dt><dd id="stat-blacklist">—</dd></div>
           <div><dt>seen</dt><dd id="stat-seen">—</dd></div>
-          {% if favorites_sync %}<div><dt>favorites</dt><dd id="stat-fav">—</dd></div>
-          {% else %}<div title="Favorites sync is off: favorites are kept locally and queued for e621 until it's turned back on (--toggle-favorites-sync)"><dt>local favorites</dt><dd id="stat-fav">—</dd></div>{% endif %}
+          <div><dt>favorites</dt><dd id="stat-fav">—</dd></div>
           <div><dt>additions</dt><dd id="stat-add">—</dd></div>
-          <div title="Locked posts, skipped in review"><dt>locked</dt><dd id="stat-locked">—</dd></div>
           <div title="Queries fully scanned"><dt>exhausted</dt><dd id="stat-exhausted">—</dd></div>
           <div title="New posts found by background scanner"><dt>primed</dt><dd id="stat-primed">—</dd></div>
         </dl>
@@ -92,10 +82,7 @@
       </div>
       <div class="meta-row">
         <span class="meta-label">post</span>
-        <div class="post-line">
-          <a class="meta-value" id="meta-link" target="_blank" rel="noopener"></a>
-          <span class="fav-badge" id="fav-badge" title="Favorited (pin mode shows this here, since F locks)" hidden>♥ favorited</span>
-        </div>
+        <a class="meta-value" id="meta-link" target="_blank" rel="noopener"></a>
       </div>
 
       <div id="relations-rows"></div>
