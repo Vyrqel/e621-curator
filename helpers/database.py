@@ -35,8 +35,8 @@ CREATE TABLE IF NOT EXISTS favorites (
     favorited_at INTEGER NOT NULL
 );
 
--- Posts locked in pin mode (--pin-mode): settled one way or the other, so
--- review lists skip them. Mirrored to locked.txt; see reconcile_locked_file.
+-- Locked posts: settled one way or the other, so review lists skip them
+-- (always; --pin-mode only adds the button that sets them). Mirrored to locked.txt; see reconcile_locked_file.
 CREATE TABLE IF NOT EXISTS locked (
     post_id INTEGER PRIMARY KEY,
     locked_at INTEGER NOT NULL

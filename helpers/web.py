@@ -142,8 +142,6 @@ def api_next():
     override = override.lower()
     override, want_locked = split_lock_terms(override)
     if want_locked is not None:
-        if not app.config.get("PIN_MODE"):
-            return jsonify({"error": "meta:locked needs the server started with --pin-mode."}), 400
         if want_locked is not False:
             # Locked posts are seen posts, and this endpoint only serves
             # unseen ones -- the search could never return anything.
@@ -337,8 +335,7 @@ def _build_review_list(override_tags=None):
 
     Ordering: chronological (seen_at ASC, oldest first).
 
-    In pin mode (--pin-mode) locked posts are left out, override or not --
-    unless the override says `meta:locked` (only locked posts) or
+    Locked posts (see /api/lock) are left out, override or not -- unless the override says `meta:locked` (only locked posts) or
     `-meta:locked` (only unlocked ones, the default made explicit).
 
     If override_tags is provided, filter using the LOCAL tag cache rather
@@ -356,15 +353,14 @@ def _build_review_list(override_tags=None):
             "SELECT post_id FROM seen ORDER BY seen_at ASC, post_id ASC"
         ).fetchall()
     seen_ordered = [r["post_id"] for r in seen_rows]
-    if app.config.get("PIN_MODE"):
-        override_tags, want_locked = split_lock_terms(override_tags or "")
-        if want_locked == "conflict":
-            return {"ids": [], "uncached": 0}
-        locked = load_locked_ids()
-        if want_locked:
-            seen_ordered = [pid for pid in seen_ordered if pid in locked]
-        else:
-            seen_ordered = [pid for pid in seen_ordered if pid not in locked]
+    override_tags, want_locked = split_lock_terms(override_tags or "")
+    if want_locked == "conflict":
+        return {"ids": [], "uncached": 0}
+    locked = load_locked_ids()
+    if want_locked:
+        seen_ordered = [pid for pid in seen_ordered if pid in locked]
+    else:
+        seen_ordered = [pid for pid in seen_ordered if pid not in locked]
 
     if not override_tags:
         return {"ids": seen_ordered, "uncached": 0}
@@ -458,9 +454,6 @@ def api_review_list():
         override = tags or ""
 
     override = override.lower()
-
-    if not app.config.get("PIN_MODE") and split_lock_terms(override)[1] is not None:
-        return jsonify({"error": "meta:locked needs the server started with --pin-mode."}), 400
 
     result = _build_review_list(override or None)
     return jsonify({
@@ -700,8 +693,6 @@ def api_unfavorite():
 
 def _set_locked(locked):
     """Shared body of /api/lock and /api/unlock."""
-    if not app.config.get("PIN_MODE"):
-        return jsonify({"ok": False, "reason": "pin mode is off (start with --pin-mode)"}), 403
     post_id = int(request.json["post_id"])
     with db() as conn:
         if locked:
@@ -771,7 +762,7 @@ def api_stats():
         seen_count = conn.execute("SELECT COUNT(*) FROM seen").fetchone()[0]
         fav_count = conn.execute("SELECT COUNT(*) FROM favorites").fetchone()[0]
         add_count = conn.execute("SELECT COUNT(*) FROM additions").fetchone()[0]
-        locked_count = len(load_locked_ids()) if app.config.get("PIN_MODE") else 0
+        locked_count = len(load_locked_ids())
         exhausted_count = conn.execute(
             "SELECT COUNT(*) FROM query_progress WHERE exhausted = 1"
         ).fetchone()[0]

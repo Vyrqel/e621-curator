@@ -145,7 +145,7 @@ function setFavoriteState(isFavorited) {
 }
 
 // Pin mode (--pin-mode on the server): the favorite button locks/unlocks
-// instead, and locked posts are left out of review lists the server builds.
+// instead. Locked posts are left out of review lists either way.
 const PIN_MODE = document.body.dataset.pinMode === "1";
 
 function setLockState(isLocked) {

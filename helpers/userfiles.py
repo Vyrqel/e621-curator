@@ -351,7 +351,7 @@ def reconcile_additions_files():
 
 _LOCKED_HEADER = (
     "# locked.txt\n"
-    "# Posts locked in pin mode (--pin-mode). Review lists skip them.\n"
+    "# Locked posts. Review lists skip them; lock them with --pin-mode.\n"
     "# One post ID per line. Lines starting with # are comments.\n\n"
 )
 

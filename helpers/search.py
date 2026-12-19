@@ -293,7 +293,7 @@ def _parse_query_string(query):
     return terms
 
 
-# Pin-mode metatag (--pin-mode): `meta:locked` keeps only locked posts,
+# Lock metatag: `meta:locked` keeps only locked posts,
 # `-meta:locked` only unlocked ones. Not an e621 metatag, so it is taken out
 # of the query before anything else sees it -- see split_lock_terms.
 LOCK_METATAG = "meta:locked"
