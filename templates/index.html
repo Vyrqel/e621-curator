@@ -50,7 +50,8 @@
       <span><em id="stat-queries">{{ query_count }}</em> queries</span>
       <span><em id="stat-blacklist">—</em> blacklist</span>
       <span><em id="stat-seen">—</em> seen</span>
-      <span><em id="stat-fav">—</em> favorites</span>
+      {% if favorites_sync %}<span><em id="stat-fav">—</em> favorites</span>
+      {% else %}<span title="Favorites sync is off: favorites are kept locally and queued for e621 until it's turned back on (--toggle-favorites-sync)"><em id="stat-fav">—</em> local favorites</span>{% endif %}
       <span><em id="stat-add">—</em> additions</span>
       <span title="Locked posts, skipped in review"><em id="stat-locked">—</em> locked</span>
       <span title="Queries fully scanned"><em id="stat-exhausted">—</em> exhausted</span>

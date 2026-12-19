@@ -79,7 +79,8 @@ locally in a compact binary format.
   `--sync-favorites` — enumerating a large favorites list is slow, and the
   maintenance chain still runs the tag backfill on its own at startup.
   Favorites you toggle in the app are written locally and to e621 immediately,
-  so the sync only matters for changes made on e621 directly. The listing
+  so the sync only matters for changes made on e621 directly. All of this is
+  switched off by `--toggle-favorites-sync` (see Run). The listing
   returns full posts, so the sync also refreshes the cached tags and relations
   of every favorite at no extra request cost. Everything is collected in
   memory first, then written in one packed pass once the tag list is loaded.
@@ -170,6 +171,18 @@ Startup flags (combine freely with the above):
 
 - `--sync-favorites` — run a full favorites sync at startup. Off by default;
   favorites otherwise re-sync after each tag-export ingest and on ↺ rescan.
+- `--toggle-favorites-sync` — switch favorites syncing with e621 off or on,
+  then start as usual. The setting is saved in the db and lasts until toggled
+  again. While it's off, favoriting and unfavoriting only change the local
+  `favorites` table and are queued in `favorites_pending` (latest change per
+  post). The favorites sync never runs (`--sync-favorites` is ignored),
+  deleted-post purges don't un-favorite on e621, and the stats bar says
+  "local favorites". Turning it back on fetches your e621 favorites, shows
+  what will be favorited/unfavorited on e621 and what will change locally,
+  and asks you to type `sync`, like `--purge`. It then sends the queued
+  changes to e621 and runs a full sync, which picks up anything changed on
+  e621 directly in the meantime. If any change fails to send, sync stays off
+  and the failed changes stay queued for the next attempt.
 - `--no-resume` — skip resuming an interrupted `--refresh-tags` sweep and
   discard its checkpoint.
 - `--local-csv` — use copies of the tag exports in `./csv` instead of
@@ -266,6 +279,8 @@ All in `curator.db`:
 - `additions` — the artist/character additions lists, mirrored to the two text
   files.
 - `locked` — posts locked in pin mode, mirrored to `locked.txt`.
+- `favorites_pending` — favorite changes made while favorites sync is off,
+  sent to e621 when it's turned back on.
 - `post_relations` — parent ID, child IDs and pool IDs per post. Children and
   pools are comma-separated ID lists (e621 hands them over as whole lists and
   they're only ever read that way); `parent_id` gets its own indexed column
@@ -501,7 +516,8 @@ pass through untouched.
   `status:deleted` history (capped at 25 pages) purging any locally-held IDs.
   Order matters — once the row is gone nothing would ever revisit the tag. The
   purge goes through `purge_deleted_post()`, so anything still favorited is
-  un-favorited on e621 first and the favorites sync can't resurrect it.
+  un-favorited on e621 first and the favorites sync can't resurrect it
+  (skipped while favorites sync is off, when nothing can resurrect it).
 - Werkzeug per-request logging is filtered out; everything else logs to
   stdout. Restart the process manually after edits — startup runs DB
   maintenance (`init_db` → schema/migrations → purge/canonicalize) and kicks

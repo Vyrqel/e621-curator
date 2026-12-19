@@ -35,6 +35,15 @@ CREATE TABLE IF NOT EXISTS favorites (
     favorited_at INTEGER NOT NULL
 );
 
+-- Favorite changes made while favorites sync is off (--toggle-favorites-sync),
+-- waiting to be sent to e621 when it's turned back on. One row per post, the
+-- latest action wins: favorited 1 = favorite on e621, 0 = unfavorite.
+CREATE TABLE IF NOT EXISTS favorites_pending (
+    post_id INTEGER PRIMARY KEY,
+    favorited INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+
 -- Locked posts: settled one way or the other, so review lists skip them
 -- (always; --pin-mode only adds the button that sets them). Mirrored to locked.txt; see reconcile_locked_file.
 CREATE TABLE IF NOT EXISTS locked (
@@ -223,6 +232,22 @@ def set_meta(key, value):
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, str(value)),
         )
+
+
+# app_meta key for the favorites-sync switch (--toggle-favorites-sync).
+# Absent means on, so existing installs keep syncing.
+_FAVORITES_SYNC_KEY = "favorites_sync"
+
+
+def favorites_sync_enabled():
+    """False once --toggle-favorites-sync has turned syncing off. While off,
+    favorites live only in the local table: nothing is sent to e621 and the
+    favorites sync never runs."""
+    return get_meta(_FAVORITES_SYNC_KEY, "1") == "1"
+
+
+def set_favorites_sync(enabled):
+    set_meta(_FAVORITES_SYNC_KEY, "1" if enabled else "0")
 
 
 @contextmanager

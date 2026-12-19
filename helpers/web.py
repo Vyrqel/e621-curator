@@ -7,7 +7,7 @@ import requests
 from flask import jsonify, render_template, request
 
 from .config import MAX_BATCH_POSTS, ROOT, SUGGEST_LIMIT, TAG_CATEGORIES
-from .database import db
+from .database import db, favorites_sync_enabled
 from .e6api import (
     _auth,
     _fetch_post_by_id,
@@ -15,7 +15,7 @@ from .e6api import (
     e621_unfavorite,
     post_is_viewable,
 )
-from .maintenance import _maintenance_pass
+from .maintenance import _maintenance_pass, record_pending_favorite
 from .posts import (
     _fetch_posts_by_ids,
     expand_child_metatag,
@@ -86,6 +86,7 @@ def index():
         js_version=_static_version("app.js"),
         css_version=_static_version("style.css"),
         pin_mode=bool(app.config.get("PIN_MODE")),
+        favorites_sync=favorites_sync_enabled(),
     )
 
 
@@ -648,7 +649,11 @@ def api_favorite():
     post_id = data["post_id"]
 
     e621_synced = False
-    if _auth():
+    # Sync off (--toggle-favorites-sync): local only, queued for e621.
+    syncing = favorites_sync_enabled()
+    if not syncing:
+        pass
+    elif _auth():
         try:
             e621_favorite(post_id)
             e621_synced = True
@@ -666,6 +671,8 @@ def api_favorite():
             "INSERT OR IGNORE INTO favorites (post_id, favorited_at) VALUES (?, ?)",
             (post_id, int(time.time())),
         )
+        if not syncing:
+            record_pending_favorite(conn, post_id, True)
     return jsonify({"ok": True, "e621_synced": e621_synced})
 
 
@@ -675,7 +682,8 @@ def api_unfavorite():
     post_id = data["post_id"]
 
     e621_synced = False
-    if _auth():
+    syncing = favorites_sync_enabled()  # see api_favorite
+    if syncing and _auth():
         try:
             e621_unfavorite(post_id)
             e621_synced = True
@@ -688,6 +696,8 @@ def api_unfavorite():
 
     with db() as conn:
         conn.execute("DELETE FROM favorites WHERE post_id = ?", (post_id,))
+        if not syncing:
+            record_pending_favorite(conn, post_id, False)
     return jsonify({"ok": True, "e621_synced": e621_synced})
 
 

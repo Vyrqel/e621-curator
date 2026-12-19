@@ -6,7 +6,7 @@ from collections import OrderedDict
 import requests
 
 from .config import MAX_PRIMED_ATTEMPTS
-from .database import db
+from .database import db, favorites_sync_enabled
 from .e6api import (
     fetch_posts,
     post_file,
@@ -536,7 +536,11 @@ def _build_post_response(post, query, known, from_primed):
             "SELECT 1 FROM locked WHERE post_id = ?", (post["id"],)
         ).fetchone()
 
-    is_favorited = post_is_favorited(post) or fav_row is not None
+    # e621's own flag only counts while syncing; with sync off the local
+    # table is the whole truth, so a local unfavorite sticks.
+    is_favorited = fav_row is not None or (
+        favorites_sync_enabled() and post_is_favorited(post)
+    )
     is_locked = bool(app.config.get("PIN_MODE")) and (
         bool(lock_row) or post["id"] in read_locked_file()
     )

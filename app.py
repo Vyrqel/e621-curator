@@ -32,8 +32,18 @@ Data files (curator.db, queries.txt, the CSV dumps) stay beside this file.
 import argparse
 import logging
 
-from helpers.database import init_db, run_vacuum
-from helpers.maintenance import start_maintenance
+from helpers.database import (
+    favorites_sync_enabled,
+    init_db,
+    run_vacuum,
+    set_favorites_sync,
+)
+from helpers.maintenance import (
+    _enumerate_e621_favorites,
+    push_pending_favorites,
+    reenable_preview,
+    start_maintenance,
+)
 from helpers.posts import find_seen_posts_with_tag, purge_seen_posts
 from helpers.runtime import TqdmLoggingHandler, app, log
 from helpers.scanner import check_blacklist_change
@@ -99,6 +109,16 @@ if __name__ == "__main__":
         help="Sync favorites from e621 at startup. Off by default (the tag "
         "backfill still runs); favorites are otherwise re-synced after each "
         "automatic tag-export refresh and on a client-triggered rescan.",
+    )
+    parser.add_argument(
+        "--toggle-favorites-sync",
+        action="store_true",
+        help="Switch favorites syncing with e621 off or on, then start as "
+        "usual. The setting is saved, so it stays until toggled again. While "
+        "off, favoriting and unfavoriting only change the local db and the "
+        "favorites sync never runs; the changes are queued instead. Turning "
+        "it back on shows what will change and asks for confirmation, then "
+        "sends the queued changes to e621 and syncs.",
     )
     parser.add_argument(
         "--rebuild-tag-data",
@@ -231,6 +251,53 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     init_db()
+    reenabled = False
+    if args.toggle_favorites_sync:
+        if favorites_sync_enabled():
+            set_favorites_sync(False)
+            log.info(
+                "Favorites sync is now OFF: favorites are kept locally and "
+                "queued for e621. Run with --toggle-favorites-sync again to "
+                "send them and turn syncing back on."
+            )
+        else:
+            favorites = _enumerate_e621_favorites()
+            if favorites is None:
+                log.error(
+                    "Couldn't fetch your e621 favorites to preview the sync; "
+                    "favorites sync stays off."
+                )
+                raise SystemExit(1)
+            plan = reenable_preview(favorites)
+            print("\nTurning favorites sync back on will:")
+            print(f"  - favorite {len(plan['push_fav'])} post(s) on e621 (favorited here while sync was off)")
+            print(f"  - unfavorite {len(plan['push_unfav'])} post(s) on e621 (unfavorited here while sync was off)")
+            print(f"  - add {len(plan['pull_add'])} local favorite(s) made on e621 directly")
+            print(f"  - remove {len(plan['pull_remove'])} local favorite(s) removed on e621 directly")
+            print("This changes your e621 account.")
+            try:
+                answer = input("Type 'sync' to confirm: ")
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+            if answer.strip().lower() != "sync":
+                log.info("Cancelled; favorites sync stays off.")
+                raise SystemExit(1)
+            failed = push_pending_favorites(favorites)
+            if failed:
+                log.error(
+                    f"{failed} change(s) couldn't be sent to e621; they're still "
+                    f"queued and favorites sync stays off. Run with "
+                    f"--toggle-favorites-sync again to retry."
+                )
+                raise SystemExit(1)
+            set_favorites_sync(True)
+            reenabled = True
+            log.info("Favorites sync is now ON; syncing with e621 at startup.")
+    elif not favorites_sync_enabled():
+        log.info("Favorites sync is off: favorites are local only.")
+        if args.sync_favorites:
+            log.warning("--sync-favorites ignored while favorites sync is off.")
+
     resume_interrupted_refresh(cancel=args.no_resume)
     reconcile_additions_files()
     reconcile_locked_file()
@@ -239,6 +306,6 @@ if __name__ == "__main__":
         log.info("Pin mode on: F locks/unlocks instead of favoriting.")
     adopt_bare_queries()
     check_blacklist_change()
-    start_maintenance(sync_favs=args.sync_favorites)
+    start_maintenance(sync_favs=args.sync_favorites or reenabled)
     start_tag_graph_sync()
     app.run(host=args.host, port=args.port, debug=False)
