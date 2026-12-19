@@ -13,7 +13,7 @@
   <link rel="stylesheet" href="/static/style.css?v={{ css_version }}">
 </head>
 
-<body>
+<body data-pin-mode="{{ 1 if pin_mode else 0 }}">
   <header class="topbar">
     <div class="brand">
       <span class="brand-mark"></span>
@@ -52,6 +52,7 @@
       <span><em id="stat-seen">—</em> seen</span>
       <span><em id="stat-fav">—</em> favorites</span>
       <span><em id="stat-add">—</em> additions</span>
+      {% if pin_mode %}<span title="Posts locked in pin mode, skipped in review"><em id="stat-locked">—</em> locked</span>{% endif %}
       <span title="Queries fully scanned"><em id="stat-exhausted">—</em> exhausted</span>
       <span title="New posts found by background scanner"><em id="stat-primed">—</em> primed</span>
     </div>
@@ -110,8 +111,9 @@
     <button class="btn btn-back" id="btn-back" title="Previous (B)">
       <span class="key">B</span> back
     </button>
-    <button class="btn btn-fav" id="btn-fav" title="Favorite (F)">
-      <span class="key">F</span> <span id="fav-label">favorite</span>
+    <button class="btn btn-fav{% if pin_mode %} btn-lock{% endif %}" id="btn-fav"
+      title="{% if pin_mode %}Lock: skip in later reviews (F){% else %}Favorite (F){% endif %}">
+      <span class="key">F</span> <span id="fav-label">{% if pin_mode %}lock{% else %}favorite{% endif %}</span>
     </button>
     <button class="btn btn-next btn-primary" id="btn-next" title="Next (Space)">
       <span class="key">␣</span> next

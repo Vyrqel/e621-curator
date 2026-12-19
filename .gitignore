@@ -4,6 +4,7 @@ queries.txt
 blacklist.txt
 additions_artists.txt
 additions_characters.txt
+locked.txt
 
 # Database (+ WAL/journal sidecars)
 *.db

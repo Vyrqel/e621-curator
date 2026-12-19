@@ -49,6 +49,7 @@ from helpers.userfiles import (
     find_additions_with_tag,
     find_queries_with_tag,
     reconcile_additions_files,
+    reconcile_locked_file,
     remove_additions_with_tag,
     remove_queries_with_tag,
 )
@@ -114,6 +115,14 @@ if __name__ == "__main__":
         "them from e621, downloading them there first if any are missing. "
         "Combine with other flags (e.g. --rebuild-tag-data) to avoid hitting "
         "e621 while testing. Delete ./csv to pull fresh copies.",
+    )
+    parser.add_argument(
+        "--pin-mode",
+        action="store_true",
+        help="Turn the favorite button into a lock/unlock button. Locked "
+        "posts are left out of review mode, so posts you've settled on stop "
+        "coming back. Locks are kept in the db and mirrored to locked.txt "
+        "(one post ID per line; IDs added there by hand are picked up).",
     )
     parser.add_argument(
         "--purge",
@@ -223,6 +232,10 @@ if __name__ == "__main__":
     init_db()
     resume_interrupted_refresh(cancel=args.no_resume)
     reconcile_additions_files()
+    reconcile_locked_file()
+    app.config["PIN_MODE"] = args.pin_mode
+    if args.pin_mode:
+        log.info("Pin mode on: F locks/unlocks; locked posts are skipped in review.")
     adopt_bare_queries()
     check_blacklist_change()
     start_maintenance(sync_favs=args.sync_favorites)

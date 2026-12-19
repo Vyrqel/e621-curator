@@ -22,7 +22,7 @@ from .posts import (
     get_post_relations,
     relations_search_tags,
 )
-from .runtime import log
+from .runtime import app, log
 from .store import (
     get_last_page,
     mark_exhausted,
@@ -31,7 +31,12 @@ from .store import (
     set_page1_empty,
 )
 from .taggraph import _tag_graph
-from .userfiles import _tag_matches, is_blacklisted, load_addition_tags
+from .userfiles import (
+    _tag_matches,
+    is_blacklisted,
+    load_addition_tags,
+    read_locked_file,
+)
 
 # ---------- Page cache ----------
 #
@@ -288,6 +293,33 @@ def _parse_query_string(query):
     return terms
 
 
+# Pin-mode metatag (--pin-mode): `meta:locked` keeps only locked posts,
+# `-meta:locked` only unlocked ones. Not an e621 metatag, so it is taken out
+# of the query before anything else sees it -- see split_lock_terms.
+LOCK_METATAG = "meta:locked"
+
+
+def split_lock_terms(query):
+    """Pull `meta:locked` / `-meta:locked` out of a query string.
+
+    Returns (rest, want_locked): `rest` is the query without those terms, and
+    want_locked is True for `meta:locked`, False for `-meta:locked`, None if
+    neither appears. Both at once can match nothing, which is reported as
+    the string "conflict".
+    """
+    kept, wanted = [], set()
+    for token in query.split():
+        bare = token.lower().lstrip("-")
+        if bare == LOCK_METATAG:
+            wanted.add(not token.startswith("-"))
+        else:
+            kept.append(token)
+    rest = " ".join(kept)
+    if len(wanted) > 1:
+        return rest, "conflict"
+    return rest, (wanted.pop() if wanted else None)
+
+
 # Metatags that answer from post_relations / the post ID rather than from the
 # tag set. Review mode filters against the local cache, so without these a
 # search like `pool:52413` is matched as if "pool:52413" were a literal tag --
@@ -500,8 +532,14 @@ def _build_post_response(post, query, known, from_primed):
         fav_row = conn.execute(
             "SELECT 1 FROM favorites WHERE post_id = ?", (post["id"],)
         ).fetchone()
+        lock_row = app.config.get("PIN_MODE") and conn.execute(
+            "SELECT 1 FROM locked WHERE post_id = ?", (post["id"],)
+        ).fetchone()
 
     is_favorited = post_is_favorited(post) or fav_row is not None
+    is_locked = bool(app.config.get("PIN_MODE")) and (
+        bool(lock_row) or post["id"] in read_locked_file()
+    )
     additions = load_addition_tags()
 
     def chip(tag):
@@ -520,6 +558,7 @@ def _build_post_response(post, query, known, from_primed):
         "width": file_info["width"],
         "height": file_info["height"],
         "is_favorited": is_favorited,
+        "is_locked": is_locked,
         "from_primed": from_primed,
         "artists": [chip(a) for a in artists if a not in ("conditional_dnp",)],
         "characters": [chip(c) for c in characters],

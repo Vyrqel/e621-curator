@@ -32,6 +32,7 @@ from .search import (
     _try_pool,
     get_relations_map,
     is_relation_term,
+    split_lock_terms,
 )
 from .store import (
     abandoned_reservations,
@@ -51,10 +52,13 @@ from .userfiles import (
     append_to_additions_file,
     is_blacklisted,
     load_blacklist,
+    append_to_locked_file,
     load_known_tags,
+    load_locked_ids,
     load_queries,
     remove_additions_with_tag,
     remove_bare_query,
+    remove_from_locked_file,
 )
 
 
@@ -81,6 +85,7 @@ def index():
         query_count=len(queries),
         js_version=_static_version("app.js"),
         css_version=_static_version("style.css"),
+        pin_mode=bool(app.config.get("PIN_MODE")),
     )
 
 
@@ -135,6 +140,15 @@ def api_next():
         persist = False  # URL-derived overrides never touch the exhausted list
 
     override = override.lower()
+    override, want_locked = split_lock_terms(override)
+    if want_locked is not None:
+        if not app.config.get("PIN_MODE"):
+            return jsonify({"error": "meta:locked needs the server started with --pin-mode."}), 400
+        if want_locked is not False:
+            # Locked posts are seen posts, and this endpoint only serves
+            # unseen ones -- the search could never return anything.
+            return jsonify({"error": "meta:locked only works in review mode."}), 400
+        # -meta:locked: unseen posts are never locked, so it's a no-op here.
     if override:
         expanded = expand_child_metatag(override)
         if expanded != override:
@@ -323,6 +337,10 @@ def _build_review_list(override_tags=None):
 
     Ordering: chronological (seen_at ASC, oldest first).
 
+    In pin mode (--pin-mode) locked posts are left out, override or not --
+    unless the override says `meta:locked` (only locked posts) or
+    `-meta:locked` (only unlocked ones, the default made explicit).
+
     If override_tags is provided, filter using the LOCAL tag cache rather
     than searching e621. Posts whose tags aren't cached yet are excluded
     (they'll become reviewable once their cache is populated by display) --
@@ -338,6 +356,15 @@ def _build_review_list(override_tags=None):
             "SELECT post_id FROM seen ORDER BY seen_at ASC, post_id ASC"
         ).fetchall()
     seen_ordered = [r["post_id"] for r in seen_rows]
+    if app.config.get("PIN_MODE"):
+        override_tags, want_locked = split_lock_terms(override_tags or "")
+        if want_locked == "conflict":
+            return {"ids": [], "uncached": 0}
+        locked = load_locked_ids()
+        if want_locked:
+            seen_ordered = [pid for pid in seen_ordered if pid in locked]
+        else:
+            seen_ordered = [pid for pid in seen_ordered if pid not in locked]
 
     if not override_tags:
         return {"ids": seen_ordered, "uncached": 0}
@@ -431,6 +458,9 @@ def api_review_list():
         override = tags or ""
 
     override = override.lower()
+
+    if not app.config.get("PIN_MODE") and split_lock_terms(override)[1] is not None:
+        return jsonify({"error": "meta:locked needs the server started with --pin-mode."}), 400
 
     result = _build_review_list(override or None)
     return jsonify({
@@ -668,6 +698,38 @@ def api_unfavorite():
     return jsonify({"ok": True, "e621_synced": e621_synced})
 
 
+def _set_locked(locked):
+    """Shared body of /api/lock and /api/unlock."""
+    if not app.config.get("PIN_MODE"):
+        return jsonify({"ok": False, "reason": "pin mode is off (start with --pin-mode)"}), 403
+    post_id = int(request.json["post_id"])
+    with db() as conn:
+        if locked:
+            conn.execute(
+                "INSERT OR IGNORE INTO locked (post_id, locked_at) VALUES (?, ?)",
+                (post_id, int(time.time())),
+            )
+        else:
+            conn.execute("DELETE FROM locked WHERE post_id = ?", (post_id,))
+    if locked:
+        append_to_locked_file([post_id])
+    else:
+        remove_from_locked_file(post_id)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/lock", methods=["POST"])
+def api_lock():
+    """Pin mode: lock a post so later review lists skip it."""
+    return _set_locked(True)
+
+
+@app.route("/api/unlock", methods=["POST"])
+def api_unlock():
+    """Pin mode: unlock a post so review lists include it again."""
+    return _set_locked(False)
+
+
 @app.route("/api/addition", methods=["POST"])
 def api_addition():
     """Add a tag to the additions list (unless already known).
@@ -709,6 +771,7 @@ def api_stats():
         seen_count = conn.execute("SELECT COUNT(*) FROM seen").fetchone()[0]
         fav_count = conn.execute("SELECT COUNT(*) FROM favorites").fetchone()[0]
         add_count = conn.execute("SELECT COUNT(*) FROM additions").fetchone()[0]
+        locked_count = len(load_locked_ids()) if app.config.get("PIN_MODE") else 0
         exhausted_count = conn.execute(
             "SELECT COUNT(*) FROM query_progress WHERE exhausted = 1"
         ).fetchone()[0]
@@ -737,6 +800,7 @@ def api_stats():
         "seen": seen_count,
         "favorites": fav_count,
         "additions": add_count,
+        "locked": locked_count,
         "queries": len(load_queries()),
         "blacklist": len(load_blacklist()),
         "exhausted": exhausted_count,

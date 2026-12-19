@@ -77,6 +77,8 @@ async function refreshStats() {
     els.statSeen.textContent = s.seen.toLocaleString();
     els.statFav.textContent = s.favorites.toLocaleString();
     els.statAdd.textContent = s.additions.toLocaleString();
+    const statLocked = $("stat-locked");
+    if (statLocked) statLocked.textContent = s.locked.toLocaleString();
     els.statQueries.textContent = s.queries.toLocaleString();
     els.statBlacklist.textContent = s.blacklist.toLocaleString();
     els.statExhausted.textContent = s.exhausted.toLocaleString();
@@ -139,6 +141,50 @@ function setFavoriteState(isFavorited) {
   } else {
     els.btnFav.classList.remove("is-favorited");
     els.favLabel.textContent = "favorite";
+  }
+}
+
+// Pin mode (--pin-mode on the server): the favorite button locks/unlocks
+// instead, and locked posts are left out of review lists the server builds.
+const PIN_MODE = document.body.dataset.pinMode === "1";
+
+function setLockState(isLocked) {
+  if (armed && armed.el === els.btnFav) disarm();
+  els.btnFav.classList.toggle("is-locked", isLocked);
+  els.favLabel.textContent = isLocked ? "locked" : "lock";
+  els.btnFav.title = isLocked
+    ? "Unlock: include in later reviews again (F)"
+    : "Lock: skip in later reviews (F)";
+}
+
+/** Same as syncCachedFavorite, for the lock state. */
+function syncCachedLock(postId, locked) {
+  if (current && current.id === postId) current.is_locked = locked;
+  for (const p of bufferQueue) if (p && p.id === postId) p.is_locked = locked;
+  const entry = reviewCache.get(postId);
+  if (entry) entry.data.is_locked = locked;
+}
+
+async function toggleLock() {
+  if (!current) return;
+  const postId = current.id;
+  const isLocked = els.btnFav.classList.contains("is-locked");
+  try {
+    const r = await fetch(isLocked ? "/api/unlock" : "/api/lock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ post_id: postId }),
+    });
+    const data = await r.json();
+    if (data.ok) {
+      syncCachedLock(postId, !isLocked);
+      if (current && current.id === postId) setLockState(!isLocked);
+      refreshStats();
+    } else {
+      console.error("Lock toggle failed:", data.reason);
+    }
+  } catch (e) {
+    console.error(e);
   }
 }
 
@@ -621,7 +667,8 @@ function renderPost(data) {
   renderTags(els.tagsCharacters, data.characters, "character");
   els.meta.hidden = false;
 
-  setFavoriteState(!!data.is_favorited);
+  if (PIN_MODE) setLockState(!!data.is_locked);
+  else setFavoriteState(!!data.is_favorited);
 
   if (data.is_review) {
     // Index navigation is managed externally; just keep the counter UI fresh
@@ -985,6 +1032,7 @@ async function goBack() {
 }
 
 async function toggleFavorite() {
+  if (PIN_MODE) return toggleLock();
   if (!current) return;
   const isFavorited = els.btnFav.classList.contains("is-favorited");
   if (isFavorited && !confirmStep(

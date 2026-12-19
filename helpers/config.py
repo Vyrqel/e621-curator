@@ -11,6 +11,8 @@ QUERIES_FILE = ROOT / "queries.txt"
 BLACKLIST_FILE = ROOT / "blacklist.txt"
 ADDITIONS_ARTISTS_FILE = ROOT / "additions_artists.txt"
 ADDITIONS_CHARACTERS_FILE = ROOT / "additions_characters.txt"
+# Post IDs locked in pin mode (--pin-mode): left out of review lists.
+LOCKED_FILE = ROOT / "locked.txt"
 # Local copies of the tag exports, used instead of the network by --local-csv.
 LOCAL_CSV_DIR = ROOT / "csv"
 

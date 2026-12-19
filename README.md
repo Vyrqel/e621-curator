@@ -150,6 +150,13 @@ again to remove it (after confirming) from both the additions and
 filed into the matching list on startup and after each tag-data refresh,
 using the categories from the tag export.
 
+**locked.txt** — only used with `--pin-mode`. One post ID per line, `#` for
+comments. The lock button appends to it and the unlock button removes from
+it. IDs you add by hand are imported into the db on startup, and they take
+effect straight away while the server is running. To unlock a post, use the
+button: deleting the line by hand while the db still has the lock brings the
+line back on the next startup, the same as the additions files.
+
 ## Run
 
 ```bash
@@ -171,6 +178,18 @@ Startup flags (combine freely with the above):
   change underneath it. Also works with the maintenance flags below (e.g.
   `--rebuild-tag-data`) to avoid hitting e621 while testing. Delete `./csv` to
   pull fresh copies.
+- `--pin-mode` — the favorite button (`F`) becomes a lock/unlock button.
+  Review mode leaves locked posts out, so once you've decided a post will
+  never be favorited or unfavorited, it stops coming back in later reviews.
+  Locks are stored in the `locked` table and mirrored to `locked.txt`. A
+  locked post already in the open review list stays there until the list is
+  rebuilt (toggling review mode or changing the override does this). Without
+  the flag, locks are ignored and the app behaves as before.
+  In review mode the override bar takes `meta:locked` to show only locked
+  posts, or `-meta:locked` for only unlocked ones (the default), and both
+  combine with other terms (`meta:locked fav:me`). Outside review mode
+  `meta:locked` is refused, since locked posts are always already seen, and
+  `-meta:locked` changes nothing there. Without `--pin-mode` both are refused.
 
 ## UI features
 
@@ -224,7 +243,7 @@ Startup flags (combine freely with the above):
 ## Keyboard shortcuts
 
 - `Space` — next post
-- `F` — toggle favorite
+- `F` — toggle favorite (with `--pin-mode`: toggle lock)
 - `B` — previous (history)
 - In the override bar: `↓`/`↑` move through suggestions, `Tab`/`Enter` accept,
   `Esc` dismisses.
@@ -245,6 +264,7 @@ All in `curator.db`:
   favorite in the app; reconciled with e621 by the favorites sync.
 - `additions` — the artist/character additions lists, mirrored to the two text
   files.
+- `locked` — posts locked in pin mode, mirrored to `locked.txt`.
 - `post_relations` — parent ID, child IDs and pool IDs per post. Children and
   pools are comma-separated ID lists (e621 hands them over as whole lists and
   they're only ever read that way); `parent_id` gets its own indexed column
@@ -321,6 +341,8 @@ tag cache, not your e621-side favorites.)
 - `GET /api/previous`, `GET /api/history_forward` — history navigation.
 - `POST /api/favorite`, `POST /api/unfavorite` — favoriting (hits e621 too).
 - `POST /api/addition`, `POST /api/addition/remove` — additions lists.
+- `POST /api/lock`, `POST /api/unlock` — pin-mode locks (`{"post_id": N}`);
+  403 without `--pin-mode`.
 - `GET /api/relations/status?ids=1,2,3` — which of the given post IDs are
   deleted (or gone) on e621 and which are in seen history, as
   `{"deleted": [...], "seen": [...]}`. Backs the relations panel; a failed

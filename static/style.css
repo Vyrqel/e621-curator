@@ -723,6 +723,23 @@ a.meta-value:hover {
   background: rgba(255, 179, 138, 0.15);
 }
 
+/* Pin mode: the same button locks/unlocks, in the accent colour so it never
+   reads as a favorite. */
+.btn-lock:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.btn-lock.is-locked {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(184, 163, 255, 0.08);
+}
+
+.btn-lock.is-locked:hover {
+  background: rgba(184, 163, 255, 0.15);
+}
+
 /* ---------- sys-controls (rescan + connection indicator) ---------- */
 
 .sys-controls {
