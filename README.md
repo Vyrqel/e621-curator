@@ -267,8 +267,7 @@ All in `curator.db`:
   so nothing spills to an overflow page. A row is keyed by its lowest post
   ID; a write rewrites the one chunk holding the post and splits it if it
   overflows, and every tag ingest repacks the whole table full. About 42
-  bytes per post on disk, against ~147 for the old one-row-per-post table
-  with its dictionary and index. All access goes through `tagchunks.py`.
+  bytes per post on disk. All access goes through `tagchunks.py`.
   This is storage order only: review mode's view order comes from `seen`.
 
   Ranks are rebuilt in memory from `tag_chunks` at first use (~1 s, ~24 MB)
@@ -276,8 +275,7 @@ All in `curator.db`:
   every post in the same transaction. Anything that reads and decodes, or
   encodes and writes, the cache must hold `_tag_ranks.lock` across both
   halves; chunk writers need it anyway, since a write is a read-modify-write
-  of the whole chunk. An older one-row-per-post `post_tags` table (either
-  blob format) is converted at startup and dropped along with `tag_dicts`.
+  of the whole chunk.
 - `tag_graph` — single row holding e621's tag alias and tag implication
   tables, pruned to the tags this database actually references and stored as
   two zstd blobs. Posts keep only their most specific tags; the implied ones
@@ -304,8 +302,7 @@ All in `curator.db`:
 The schema is create-only (`CREATE TABLE IF NOT EXISTS`, applied at startup)
 with one small additive migration list (`_MIGRATIONS`) for columns added after
 ship. There is no version table; a structural change needs a hand-written
-migration. Derived tables are the exception — a `tag_chunks` whose layout
-predates the current one is dropped and rebuilt rather than migrated.
+migration.
 
 To reset everything: delete the file. (You'll lose scan/primed state and the
 tag cache, not your e621-side favorites.)

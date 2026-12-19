@@ -86,8 +86,7 @@ SUGGEST_LIMIT = 12
 # post get the smallest numbers. zstd made these payloads bigger, not smaller:
 # a frame header outweighs anything it can find in ~40 bytes of varints.
 #   1 byte : header
-#              bits 6-7 : format, 01 = v4. (A legacy v3 blob starts 0x03, so
-#                         the two can never be confused.)
+#              bits 6-7 : format, 01 = v4.
 #              bits 3-5 : reserved, MUST be written as 0.
 #              bit  2   : literals section present
 #              bits 0-1 : rating — 00=s, 01=q, 10=e, 11=unknown/None.

@@ -3,7 +3,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .config import DB_BUSY_TIMEOUT, DB_PATH, ROOT
+from .config import DB_BUSY_TIMEOUT, DB_PATH
 from .runtime import log
 
 SCHEMA = """
@@ -74,7 +74,6 @@ CREATE TABLE IF NOT EXISTS refresh_progress (
 
 -- The post tag cache: runs of posts' v4 tag blobs packed into zstd chunks of
 -- about one page each. Layout, sizing and locking rules in tagchunks.py.
--- Replaced a one-row-per-post post_tags table (migrated at startup).
 CREATE TABLE IF NOT EXISTS post_tag_chunks (
     first_post INTEGER PRIMARY KEY,  -- lowest post_id in the chunk; lookup key
     blob BLOB NOT NULL               -- format byte + zstd frame of the payload
@@ -172,18 +171,6 @@ CREATE TABLE IF NOT EXISTS app_meta (
 # against existing databases; SCHEMA already contains them for fresh ones.
 _MIGRATIONS = (("query_progress", "post_count_at_exhaustion", "INTEGER"),)
 
-# Every column tag_chunks is expected to have. A DB whose tag_chunks predates
-# a change to this layout is dropped and rebuilt rather than migrated — it is
-# derived data, so there is nothing in it worth preserving.
-_TAG_CHUNK_COLUMNS = {
-    "id",
-    "first_name",
-    "last_name",
-    "max_post_count",
-    "tag_count",
-    "blob",
-}
-
 
 def _migrate_schema(conn):
     """Idempotently add any post-hoc columns missing from an existing DB."""
@@ -192,46 +179,6 @@ def _migrate_schema(conn):
         if column not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
             log.info(f"Schema: added {table}.{column}.")
-
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(tag_chunks)")}
-    if cols and cols != _TAG_CHUNK_COLUMNS:
-        conn.execute("DROP TABLE tag_chunks")
-        conn.execute("DROP TABLE IF EXISTS tag_store")
-        conn.executescript(SCHEMA)
-        log.info("Schema: tag_chunks layout changed; store dropped for rebuild.")
-
-    _drop_removed_features(conn)
-
-
-# Leftovers of two features that were removed again (Dec 2026): pin mode's
-# locks (the `locked` table, mirrored to locked.txt) and favorites desync
-# (the `favorites_pending` queue and its `favorites_sync` app_meta switch).
-# Nothing reads them any more. Safe to delete this once every install has
-# started once since.
-_REMOVED_TABLES = ("locked", "favorites_pending")
-_REMOVED_META_KEYS = ("favorites_sync",)
-_REMOVED_FILES = ("locked.txt",)
-
-
-def _drop_removed_features(conn):
-    """Delete the data the removed pin/desync features left behind."""
-    present = {
-        r["name"]
-        for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-    for table in _REMOVED_TABLES:
-        if table in present:
-            conn.execute(f"DROP TABLE {table}")
-            log.info(f"Schema: dropped {table} (removed feature).")
-    if "app_meta" in present:
-        conn.executemany(
-            "DELETE FROM app_meta WHERE key = ?", [(k,) for k in _REMOVED_META_KEYS]
-        )
-    for name in _REMOVED_FILES:
-        path = ROOT / name
-        if path.exists():
-            path.unlink()
-            log.info(f"Removed {name} (removed feature).")
 
 
 def get_meta(key, default=None):
@@ -324,10 +271,8 @@ def init_db():
         _migrate_schema(conn)
 
     from .store import purge_damaging_query_data
-    from .tagchunks import migrate_tag_cache
 
     purge_damaging_query_data()
-    migrate_tag_cache()
 
 
 # ---------- File loaders ----------

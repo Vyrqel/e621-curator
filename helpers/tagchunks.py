@@ -35,16 +35,12 @@ import zstandard as zstd
 from tqdm import tqdm
 
 from .config import (
-    _BLOB_FMT_MASK,
-    _BLOB_FMT_V4,
-    _BITS_RATING,
-    _RATING_MASK,
     TAG_CACHE_CHUNK_BYTES,
     TAG_CATEGORIES,
     TQDM_STEADY,
     ZSTD_LEVEL,
 )
-from .database import db, run_vacuum
+from .database import db
 from .runtime import log
 from .tagcodec import _decode_v4, _encode_v4, _get_varint, _put_varint, _tag_ranks
 
@@ -306,102 +302,3 @@ def reencode_all_blobs(conn, old_ranks, new_ranks, transform=None, label="Tag ca
         "stored_before": stored_before,
         "stored_after": stored_after,
     }
-
-
-# ---------- Migration from one-row-per-post ----------
-# Before chunking, post_tags held one row per post. Its blobs were either v4
-# or legacy v3: 0x03 marker, 1-byte dict flag (1 = 'dict', 0 = 'dict_old' in
-# the tag_dicts table), then a zstd frame of a flags byte and, per category,
-# a varint count and NUL-terminated names. Kept only to convert old
-# databases; delete once none remain.
-
-
-def _decode_raw_v3(raw):
-    rating = _BITS_RATING[raw[0] & _RATING_MASK]
-    pos = 1
-    tags_dict = {}
-    for cat in TAG_CATEGORIES:
-        count, pos = _get_varint(raw, pos)
-        tags = []
-        for _ in range(count):
-            end = raw.index(b"\x00", pos)
-            tags.append(raw[pos:end].decode("utf-8"))
-            pos = end + 1
-        tags_dict[cat] = tags
-    return tags_dict, rating
-
-
-def _table_exists(conn, name):
-    return conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
-    ).fetchone() is not None
-
-
-def migrate_tag_cache():
-    """Move a pre-chunk post_tags table (v3 or v4 blobs) into
-    post_tag_chunks, then drop it and tag_dicts. Idempotent; a no-op once
-    post_tags is gone."""
-    with _tag_ranks.lock:
-        ranks = _tag_ranks.current()
-        with db() as conn:
-            if not _table_exists(conn, "post_tags"):
-                if _table_exists(conn, "tag_dicts"):
-                    conn.execute("DROP TABLE tag_dicts")
-                return
-            dctxs = {}
-            dict_bytes = 0
-            if _table_exists(conn, "tag_dicts"):
-                for r in conn.execute("SELECT label, dict_blob FROM tag_dicts"):
-                    dict_bytes += len(r["dict_blob"])
-                    dctxs[1 if r["label"] == "dict" else 0] = zstd.ZstdDecompressor(
-                        dict_data=zstd.ZstdCompressionDict(bytes(r["dict_blob"]))
-                    )
-            old_pages = conn.execute(
-                "SELECT COUNT(*) FROM dbstat WHERE name IN "
-                "(SELECT name FROM sqlite_master WHERE tbl_name IN ('post_tags', 'tag_dicts'))"
-            ).fetchone()[0] if _has_dbstat(conn) else None
-            rows = conn.execute("SELECT post_id, tags_blob FROM post_tags").fetchall()
-            items = load_blobs(conn)  # normally empty; never discard what's there
-            dropped = 0
-            for r in tqdm(
-                rows, desc="Tag cache: migrating to chunks", unit="post", leave=False,
-                **TQDM_STEADY,
-            ):
-                blob = bytes(r["tags_blob"])
-                try:
-                    if blob[0] == 0x03:
-                        dctx = dctxs.get(blob[1]) or zstd.ZstdDecompressor()
-                        tags_dict, rating = _decode_raw_v3(dctx.decompress(blob[2:]))
-                        blob = _encode_v4(tags_dict, rating, ranks)
-                    elif blob[0] & _BLOB_FMT_MASK != _BLOB_FMT_V4:
-                        raise ValueError(f"unknown tag blob header byte {blob[0]:#04x}")
-                except Exception as e:
-                    log.warning(f"Tag cache: dropping undecodable blob for post {r['post_id']}: {e}")
-                    dropped += 1
-                    continue
-                items.setdefault(r["post_id"], blob)
-            chunks, stored = replace_all(conn, items)
-            conn.execute("DROP TABLE post_tags")
-            conn.execute("DROP TABLE IF EXISTS tag_dicts")
-            page_size = conn.execute("PRAGMA page_size").fetchone()[0]
-    log.info(
-        f"Tag cache: migrated {len(rows)} post row(s) into {chunks} chunk(s), "
-        f"{stored} bytes"
-        + (
-            f" (the old table, its index and {dict_bytes} bytes of dictionary "
-            f"took {old_pages * page_size} bytes of pages)"
-            if old_pages is not None
-            else ""
-        )
-        + (f"; dropped {dropped} undecodable" if dropped else "")
-        + "."
-    )
-    run_vacuum()
-
-
-def _has_dbstat(conn):
-    try:
-        conn.execute("SELECT 1 FROM dbstat LIMIT 1").fetchone()
-        return True
-    except Exception:
-        return False
