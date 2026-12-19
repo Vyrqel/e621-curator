@@ -179,10 +179,12 @@ Startup flags (combine freely with the above):
   deleted-post purges don't un-favorite on e621, and the stats bar says
   "local favorites". Turning it back on fetches your e621 favorites, shows
   what will be favorited/unfavorited on e621 and what will change locally,
-  and asks you to type `sync`, like `--purge`. It then sends the queued
-  changes to e621 and runs a full sync, which picks up anything changed on
-  e621 directly in the meantime. If any change fails to send, sync stays off
-  and the failed changes stay queued for the next attempt.
+  and asks you to type `sync` or `push`, like `--purge`. Both send the queued
+  changes to e621. `sync` then turns sync on and runs a full sync, which picks
+  up anything changed on e621 directly in the meantime. `push` stops there:
+  nothing is pulled, sync stays off, and new changes queue up again. If any
+  change fails to send, sync stays off and the failed changes stay queued for
+  the next attempt.
 - `--no-resume` — skip resuming an interrupted `--refresh-tags` sweep and
   discard its checkpoint.
 - `--local-csv` — use copies of the tag exports in `./csv` instead of

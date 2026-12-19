@@ -117,9 +117,10 @@ if __name__ == "__main__":
         help="Switch favorites syncing with e621 off or on, then start as "
         "usual. The setting is saved, so it stays until toggled again. While "
         "off, favoriting and unfavoriting only change the local db and the "
-        "favorites sync never runs; the changes are queued instead. Turning "
-        "it back on shows what will change and asks for confirmation, then "
-        "sends the queued changes to e621 and syncs.",
+        "favorites sync never runs; the changes are queued instead. Running "
+        "it again shows what will change and asks you to type 'sync' (send "
+        "the queued changes to e621, turn sync on and sync) or 'push' (only "
+        "send them; sync stays off).",
     )
     parser.add_argument(
         "--rebuild-tag-data",
@@ -259,7 +260,7 @@ if __name__ == "__main__":
             log.info(
                 "Favorites sync is now OFF: favorites are kept locally and "
                 "queued for e621. Run with --toggle-favorites-sync again to "
-                "send them and turn syncing back on."
+                "send them, with or without turning syncing back on."
             )
         else:
             # The preview needs the whole e621 listing, which can take a
@@ -267,7 +268,7 @@ if __name__ == "__main__":
             # confirmation step and nothing has changed yet.
             queued = pending_favorite_count()
             print(
-                "\nFavorites sync is off. Turning it back on needs confirmation."
+                "\nFavorites sync is off. Sending queued changes or turning it back on needs confirmation."
                 f"\n{queued} local change(s) are queued for e621."
                 "\nFetching your e621 favorites to preview the sync; nothing "
                 "changes until you confirm.\n",
@@ -281,17 +282,20 @@ if __name__ == "__main__":
                 )
                 raise SystemExit(1)
             plan = reenable_preview(favorites)
-            print("\nTurning favorites sync back on will:")
+            print("Either choice sends your queued changes to e621:")
             print(f"  - favorite {len(plan['push_fav'])} post(s) on e621 (favorited here while sync was off)")
             print(f"  - unfavorite {len(plan['push_unfav'])} post(s) on e621 (unfavorited here while sync was off)")
+            print("'sync' then turns favorites sync back on and syncs, which will:")
             print(f"  - add {len(plan['pull_add'])} local favorite(s) made on e621 directly")
             print(f"  - remove {len(plan['pull_remove'])} local favorite(s) removed on e621 directly")
-            print("This changes your e621 account.")
+            print("'push' stops there: nothing is pulled and favorites sync stays off.")
+            print("Both change your e621 account.")
             try:
-                answer = input("Type 'sync' to confirm: ")
+                answer = input("Type 'sync' or 'push' to confirm: ")
             except (EOFError, KeyboardInterrupt):
                 answer = ""
-            if answer.strip().lower() != "sync":
+            answer = answer.strip().lower()
+            if answer not in ("sync", "push"):
                 log.info("Cancelled; favorites sync stays off.")
                 raise SystemExit(1)
             failed = push_pending_favorites(favorites)
@@ -302,9 +306,15 @@ if __name__ == "__main__":
                     f"--toggle-favorites-sync again to retry."
                 )
                 raise SystemExit(1)
-            set_favorites_sync(True)
-            reenabled = True
-            log.info("Favorites sync is now ON; syncing with e621 at startup.")
+            if answer == "sync":
+                set_favorites_sync(True)
+                reenabled = True
+                log.info("Favorites sync is now ON; syncing with e621 at startup.")
+            else:
+                log.info(
+                    "Queued changes sent to e621. Favorites sync stays off; new "
+                    "changes are queued again."
+                )
     elif not favorites_sync_enabled():
         log.info("Favorites sync is off: favorites are local only.")
         if args.sync_favorites:
