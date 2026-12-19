@@ -40,6 +40,7 @@ from helpers.database import (
 )
 from helpers.maintenance import (
     _enumerate_e621_favorites,
+    pending_favorite_count,
     push_pending_favorites,
     reenable_preview,
     start_maintenance,
@@ -261,6 +262,17 @@ if __name__ == "__main__":
                 "send them and turn syncing back on."
             )
         else:
+            # The preview needs the whole e621 listing, which can take a
+            # while to page through, so say up front that this is the
+            # confirmation step and nothing has changed yet.
+            queued = pending_favorite_count()
+            print(
+                "\nFavorites sync is off. Turning it back on needs confirmation."
+                f"\n{queued} local change(s) are queued for e621."
+                "\nFetching your e621 favorites to preview the sync; nothing "
+                "changes until you confirm.\n",
+                flush=True,
+            )
             favorites = _enumerate_e621_favorites()
             if favorites is None:
                 log.error(

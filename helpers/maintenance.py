@@ -100,6 +100,11 @@ def _pending_favorites():
     return [(r["post_id"], bool(r["favorited"])) for r in rows]
 
 
+def pending_favorite_count():
+    with db() as conn:
+        return conn.execute("SELECT COUNT(*) FROM favorites_pending").fetchone()[0]
+
+
 def reenable_preview(favorites):
     """What turning sync back on would do, given the e621 listing.
 
@@ -217,7 +222,7 @@ def _maintenance_pass(sync_favs=True):
         return
     try:
         with server_busy():
-            if sync_favs and not favorites_sync_enabled():
+            if not favorites_sync_enabled():
                 log.info(
                     "Favorites sync: off (favorites are local only; "
                     "--toggle-favorites-sync turns it back on)."
