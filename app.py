@@ -139,15 +139,6 @@ if __name__ == "__main__":
         "e621 while testing. Delete ./csv to pull fresh copies.",
     )
     parser.add_argument(
-        "--pin-mode",
-        action="store_true",
-        help="Turn the favorite button into a lock/unlock button. Locked "
-        "posts are left out of review mode (with or without this flag), so "
-        "posts you've settled on stop coming back. Locks are kept in the db "
-        "and mirrored to locked.txt (one post ID per line; IDs added there "
-        "by hand are picked up).",
-    )
-    parser.add_argument(
         "--purge",
         metavar="TAG",
         help="Permanently remove every seen post carrying TAG (aliases and "
@@ -323,9 +314,6 @@ if __name__ == "__main__":
     resume_interrupted_refresh(cancel=args.no_resume)
     reconcile_additions_files()
     reconcile_locked_file()
-    app.config["PIN_MODE"] = args.pin_mode
-    if args.pin_mode:
-        log.info("Pin mode on: F locks/unlocks instead of favoriting.")
     adopt_bare_queries()
     check_blacklist_change()
     start_maintenance(sync_favs=args.sync_favorites or reenabled)

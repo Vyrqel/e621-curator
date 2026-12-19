@@ -85,7 +85,6 @@ def index():
         query_count=len(queries),
         js_version=_static_version("app.js"),
         css_version=_static_version("style.css"),
-        pin_mode=bool(app.config.get("PIN_MODE")),
         favorites_sync=favorites_sync_enabled(),
     )
 
@@ -305,7 +304,7 @@ def api_seen():
 
 @app.route("/api/relations/status")
 def api_relations_status():
-    """Deleted/seen status for a post's parent and child IDs.
+    """Deleted/seen/favorited status for a post's parent and child IDs.
 
     Asked for at display time rather than baked into /api/next so a
     preloaded post reflects what's been seen since it was fetched. If the
@@ -314,7 +313,7 @@ def api_relations_status():
     raw = request.args.get("ids", "")
     ids = sorted({int(x) for x in raw.split(",") if x.strip().isdigit()})
     if not ids:
-        return jsonify({"deleted": [], "seen": []})
+        return jsonify({"deleted": [], "seen": [], "favorited": []})
     try:
         deleted = find_deleted_post_ids(ids)
     except requests.RequestException as e:
@@ -328,7 +327,17 @@ def api_relations_status():
                 f"SELECT post_id FROM seen WHERE post_id IN ({placeholders})", ids
             )
         }
-    return jsonify({"deleted": sorted(deleted), "seen": sorted(seen)})
+        favorited = {
+            r["post_id"]
+            for r in conn.execute(
+                f"SELECT post_id FROM favorites WHERE post_id IN ({placeholders})", ids
+            )
+        }
+    return jsonify({
+        "deleted": sorted(deleted),
+        "seen": sorted(seen),
+        "favorited": sorted(favorited),
+    })
 
 
 def _build_review_list(override_tags=None):
@@ -721,13 +730,13 @@ def _set_locked(locked):
 
 @app.route("/api/lock", methods=["POST"])
 def api_lock():
-    """Pin mode: lock a post so later review lists skip it."""
+    """Lock a post so later review lists skip it (pin mode's button)."""
     return _set_locked(True)
 
 
 @app.route("/api/unlock", methods=["POST"])
 def api_unlock():
-    """Pin mode: unlock a post so review lists include it again."""
+    """Unlock a post so review lists include it again."""
     return _set_locked(False)
 
 

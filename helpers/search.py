@@ -22,7 +22,7 @@ from .posts import (
     get_post_relations,
     relations_search_tags,
 )
-from .runtime import app, log
+from .runtime import log
 from .store import (
     get_last_page,
     mark_exhausted,
@@ -532,7 +532,7 @@ def _build_post_response(post, query, known, from_primed):
         fav_row = conn.execute(
             "SELECT 1 FROM favorites WHERE post_id = ?", (post["id"],)
         ).fetchone()
-        lock_row = app.config.get("PIN_MODE") and conn.execute(
+        lock_row = conn.execute(
             "SELECT 1 FROM locked WHERE post_id = ?", (post["id"],)
         ).fetchone()
 
@@ -541,9 +541,7 @@ def _build_post_response(post, query, known, from_primed):
     is_favorited = fav_row is not None or (
         favorites_sync_enabled() and post_is_favorited(post)
     )
-    is_locked = bool(app.config.get("PIN_MODE")) and (
-        bool(lock_row) or post["id"] in read_locked_file()
-    )
+    is_locked = lock_row is not None or post["id"] in read_locked_file()
     additions = load_addition_tags()
 
     def chip(tag):

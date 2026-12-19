@@ -90,21 +90,88 @@ body {
   font-style: italic;
 }
 
+/* ---------- menu (top right): pin mode + stats ---------- */
+
+.menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.menu-btn {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-elev);
+  color: var(--ink-dim);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.menu-btn:hover,
+.menu-btn[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Hangs below the bar like the tag suggestions do; .topbar doesn't clip. */
+.menu-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 2;
+  width: 240px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+}
+
+.menu-section {
+  padding: 12px 14px;
+}
+
+.menu-section + .menu-section {
+  border-top: 1px solid var(--line);
+}
+
+.menu-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-mute);
+}
+
+.pin-toggle:has(input[type="checkbox"]:checked) {
+  color: var(--accent);
+}
+
 .stats {
-  display: flex;
-  gap: 24px;
+  display: grid;
+  gap: 6px;
+  margin: 0;
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
-  color: var(--ink-mute);
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
 
-.stats em {
-  font-style: normal;
+.stats > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.stats dt {
+  color: var(--ink-mute);
+}
+
+.stats dd {
+  margin: 0;
   color: var(--ink);
   font-weight: 500;
-  margin-right: 4px;
 }
 
 /* ---------- override box ---------- */
@@ -534,6 +601,27 @@ body {
   line-height: 1.5;
 }
 
+.post-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+/* Pin mode: the F button shows the lock, so favorite status shows here. */
+.fav-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--warm);
+  border: 1px solid rgba(255, 179, 138, 0.4);
+  background: rgba(255, 179, 138, 0.08);
+  border-radius: var(--r-sm);
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
 a.meta-value {
   color: var(--accent);
   text-decoration: none;
@@ -723,7 +811,7 @@ a.meta-value:hover {
   background: rgba(255, 179, 138, 0.15);
 }
 
-/* Pin mode: the same button locks/unlocks, in the accent colour so it never
+/* Pin mode (menu): the same button locks/unlocks, in the accent colour so it never
    reads as a favorite. */
 .btn-lock:hover {
   border-color: var(--accent);
@@ -932,10 +1020,6 @@ body.disconnected .meta-value a {
     border-top: 1px solid var(--line);
     max-height: 40vh;
   }
-
-  .stats {
-    display: none;
-  }
 }
 
 
@@ -955,6 +1039,11 @@ body.disconnected .meta-value a {
 /* Parent/child posts already in seen history. */
 .relation-links a.meta-value.seen {
   color: var(--ok);
+}
+
+/* Favorited parent/child posts: the heart from the pin-mode .fav-badge. */
+.relation-fav {
+  color: var(--warm);
 }
 
 /* The wrapper is a layout no-op — its rows become direct .meta flex items,

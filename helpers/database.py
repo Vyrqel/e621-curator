@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS favorites_pending (
 );
 
 -- Locked posts: settled one way or the other, so review lists skip them
--- (always; --pin-mode only adds the button that sets them). Mirrored to locked.txt; see reconcile_locked_file.
+-- (pin mode, in the top-right menu, swaps in the button that sets them). Mirrored to locked.txt; see reconcile_locked_file.
 CREATE TABLE IF NOT EXISTS locked (
     post_id INTEGER PRIMARY KEY,
     locked_at INTEGER NOT NULL

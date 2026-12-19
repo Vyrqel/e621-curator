@@ -152,7 +152,7 @@ filed into the matching list on startup and after each tag-data refresh,
 using the categories from the tag export.
 
 **locked.txt** — posts review mode skips. One post ID per line, `#` for
-comments. The `--pin-mode` lock button appends to it and the unlock button removes from
+comments. The pin mode lock button appends to it and the unlock button removes from
 it. IDs you add by hand are imported into the db on startup, and they take
 effect straight away while the server is running. To unlock a post, use the
 button: deleting the line by hand while the db still has the lock brings the
@@ -176,8 +176,8 @@ Startup flags (combine freely with the above):
   again. While it's off, favoriting and unfavoriting only change the local
   `favorites` table and are queued in `favorites_pending` (latest change per
   post). The favorites sync never runs (`--sync-favorites` is ignored),
-  deleted-post purges don't un-favorite on e621, and the stats bar says
-  "local favorites". Turning it back on fetches your e621 favorites, shows
+  deleted-post purges don't un-favorite on e621, and the stats in the menu
+  say "local favorites". Turning it back on fetches your e621 favorites, shows
   what will be favorited/unfavorited on e621 and what will change locally,
   and asks you to type `sync` or `push`, like `--purge`. Both send the queued
   changes to e621. `sync` then turns sync on and runs a full sync, which picks
@@ -193,19 +193,6 @@ Startup flags (combine freely with the above):
   change underneath it. Also works with the maintenance flags below (e.g.
   `--rebuild-tag-data`) to avoid hitting e621 while testing. Delete `./csv` to
   pull fresh copies.
-- `--pin-mode` — the favorite button (`F`) becomes a lock/unlock button.
-  Review mode leaves locked posts out, so once you've decided a post will
-  never be favorited or unfavorited, it stops coming back in later reviews.
-  Locks are stored in the `locked` table and mirrored to `locked.txt`. A
-  locked post already in the open review list stays there until the list is
-  rebuilt (toggling review mode or changing the override does this). The
-  flag only swaps the button: locks, and the `meta:locked` filter below,
-  apply with or without it.
-  In review mode the override bar takes `meta:locked` to show only locked
-  posts, or `-meta:locked` for only unlocked ones (the default), and both
-  combine with other terms (`meta:locked fav:me`). Outside review mode
-  `meta:locked` is refused, since locked posts are always already seen, and
-  `-meta:locked` changes nothing there.
 
 ## UI features
 
@@ -226,6 +213,23 @@ Startup flags (combine freely with the above):
   mirrored into the preloaded copies, so stepping away and back keeps the
   state you set.
 - **History** — step backward/forward through the session's serve history.
+- **Menu (☰, top right)** — the stats (queries, blacklist, seen, favorites,
+  additions, locked, exhausted, primed), refreshed each time it opens, and
+  the **pin mode** switch.
+- **Pin mode** — switched on in the menu, remembered by the browser. The
+  favorite button (`F`) becomes a lock/unlock button, and a ♥ favorited
+  badge beside the post number shows favorite status instead. Review mode leaves
+  locked posts out, so once you've decided a post will never be favorited or
+  unfavorited, it stops coming back in later reviews. Locks are stored in
+  the `locked` table and mirrored to `locked.txt`. A locked post already in
+  the open review list stays there until the list is rebuilt (toggling review
+  mode or changing the override does this). Pin mode only swaps the button:
+  locks, and the `meta:locked` filter, apply whether it's on or off. In
+  review mode the override bar takes `meta:locked` to show only locked posts,
+  or `-meta:locked` for only unlocked ones (the default), and both combine
+  with other terms (`meta:locked fav:me`). Outside review mode `meta:locked`
+  is refused, since locked posts are always already seen, and `-meta:locked`
+  changes nothing there.
 - **Force rescan** — the ↺ button (confirm-before-fire) triggers an immediate
   exhausted-query rescan, then favorites sync + tag backfill, then a tag-graph
   re-ingest and tag-cache re-reduce.
@@ -235,7 +239,7 @@ Startup flags (combine freely with the above):
   upcoming posts finish loading: red at none ready, amber at 1–2, green
   above that. Hover for the count. While you step through history it keeps
   counting the new posts waiting at the end of it.
-- **Primed counter** — stats bar shows how many scanner-discovered new posts
+- **Primed counter** — the menu's stats show how many scanner-discovered new posts
   are waiting; decrements as you review them.
 - **Relations panel** — parent, children and pool links for the current post,
   opening on e621 in a new tab. Parent/child links are checked against e621
@@ -243,7 +247,8 @@ Startup flags (combine freely with the above):
   if none are left — and posts already in your seen history show green. The
   check runs while a post is preloading (and before history steps render), and
   answers are cached both server-side (deletions, per process) and in the page,
-  so the rows are usually complete when a post appears. A post never waits for
+  so the rows are usually complete when a post appears. Favorited
+  parents/children get a warm ♥ after their number. A post never waits for
   the check; if it's late, the rows fill in afterwards. If the check fails, the
   links show anyway.
 - **Tag autocomplete** — the override bar completes tags as you type, served
@@ -259,7 +264,7 @@ Startup flags (combine freely with the above):
 ## Keyboard shortcuts
 
 - `Space` — next post
-- `F` — toggle favorite (with `--pin-mode`: toggle lock)
+- `F` — toggle favorite (in pin mode: toggle lock)
 - `B` — previous (history)
 - In the override bar: `↓`/`↑` move through suggestions, `Tab`/`Enter` accept,
   `Esc` dismisses.
@@ -280,7 +285,7 @@ All in `curator.db`:
   favorite in the app; reconciled with e621 by the favorites sync.
 - `additions` — the artist/character additions lists, mirrored to the two text
   files.
-- `locked` — posts locked in pin mode, mirrored to `locked.txt`.
+- `locked` — locked posts (pin mode), mirrored to `locked.txt`.
 - `favorites_pending` — favorite changes made while favorites sync is off,
   sent to e621 when it's turned back on.
 - `post_relations` — parent ID, child IDs and pool IDs per post. Children and

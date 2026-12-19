@@ -13,6 +13,10 @@ const els = {
   tagsCharacters: $("tags-characters"),
   btnNext: $("btn-next"),
   btnFav: $("btn-fav"),
+  pinMode: $("pin-mode"),
+  favBadge: $("fav-badge"),
+  menuBtn: $("menu-btn"),
+  menuPanel: $("menu-panel"),
   btnBack: $("btn-back"),
   favLabel: $("fav-label"),
   overrideInput: $("override-input"),
@@ -49,8 +53,9 @@ let bufferRefill = false; // Run another pass once an invalidated one has ended
 let bufferEpoch = 0;      // Bumped on invalidation so stale fills discard results
 let busy = false;
 let inHistory = false;    // True when we're stepping back through seen history
-// post_id -> {deleted, seen} for parent/child links. Deletion is permanent;
-// seen only flips locally (markSeen keeps it current), so entries never expire.
+// post_id -> {deleted, seen, favorited} for parent/child links. Deletion is
+// permanent; seen and favorited only change locally (markSeen and the
+// favorite toggle keep them current), so entries never expire.
 let relationStatus = new Map();
 let relationQueue = new Set(); // IDs waiting for the next status lookup
 let relationLookup = Promise.resolve(true); // The running (or last) lookup
@@ -135,6 +140,8 @@ document.addEventListener("click", (e) => {
 
 function setFavoriteState(isFavorited) {
   if (armed && armed.el === els.btnFav) disarm();
+  els.btnFav.classList.remove("is-locked");
+  els.btnFav.title = "Favorite (F)";
   if (isFavorited) {
     els.btnFav.classList.add("is-favorited");
     els.favLabel.textContent = "favorited";
@@ -144,12 +151,30 @@ function setFavoriteState(isFavorited) {
   }
 }
 
-// Pin mode (--pin-mode on the server): the favorite button locks/unlocks
-// instead. Locked posts are left out of review lists either way.
-const PIN_MODE = document.body.dataset.pinMode === "1";
+// Pin mode (switch in the top-right menu, remembered per browser): the
+// favorite button locks/unlocks instead. Locked posts are left out of review
+// lists either way -- this only changes what the button does.
+const PIN_MODE_KEY = "pinMode";
+let pinMode = localStorage.getItem(PIN_MODE_KEY) === "1";
+
+/** Point the F button at favoriting or locking, showing the current post's state. */
+function applyButtonMode() {
+  els.btnFav.classList.toggle("btn-lock", pinMode);
+  els.favBadge.hidden = !(pinMode && current && current.is_favorited);
+  if (pinMode) setLockState(!!(current && current.is_locked));
+  else setFavoriteState(!!(current && current.is_favorited));
+}
+
+function setPinMode(on) {
+  pinMode = on;
+  localStorage.setItem(PIN_MODE_KEY, on ? "1" : "0");
+  els.pinMode.checked = on;
+  applyButtonMode();
+}
 
 function setLockState(isLocked) {
   if (armed && armed.el === els.btnFav) disarm();
+  els.btnFav.classList.remove("is-favorited");
   els.btnFav.classList.toggle("is-locked", isLocked);
   els.favLabel.textContent = isLocked ? "locked" : "lock";
   els.btnFav.title = isLocked
@@ -178,7 +203,7 @@ async function toggleLock() {
     const data = await r.json();
     if (data.ok) {
       syncCachedLock(postId, !isLocked);
-      if (current && current.id === postId) setLockState(!isLocked);
+      if (pinMode && current && current.id === postId) setLockState(!isLocked);
       refreshStats();
     } else {
       console.error("Lock toggle failed:", data.reason);
@@ -259,6 +284,8 @@ function applyNewerTagState(data) {
  * than the one it was fetched with.
  */
 function syncCachedFavorite(postId, favorited) {
+  const st = relationStatus.get(postId);
+  if (st) st.favorited = favorited;  // its heart on other posts' relation links
   if (current && current.id === postId) current.is_favorited = favorited;
   for (const p of bufferQueue) if (p && p.id === postId) p.is_favorited = favorited;
   const entry = reviewCache.get(postId);
@@ -413,7 +440,13 @@ function isReviewMode() {
  */
 function markSeen(postId) {
   if (!postId) return;
-  relationStatus.set(postId, { deleted: false, seen: true });
+  // The lookup skips entries that already exist, so carry favorited over:
+  // from an earlier lookup, or from the post itself if it's the one shown.
+  const prev = relationStatus.get(postId);
+  const favorited = current && current.id === postId
+    ? !!current.is_favorited
+    : !!(prev && prev.favorited);
+  relationStatus.set(postId, { deleted: false, seen: true, favorited });
   const body = { post_id: postId };
   if (current && current.query) body.query = current.query;
   if (current && current.from_primed) body.from_primed = true;
@@ -543,7 +576,12 @@ function buildRelationRows(rel, failOpen, skipPosts = false) {
   const postLink = (id) => {
     const st = relationStatus.get(id);
     if (!failOpen && (!st || st.deleted)) return null;
-    return { text: `#${id}`, url: postUrl(id), seen: !!(st && st.seen) };
+    return {
+      text: `#${id}`,
+      url: postUrl(id),
+      seen: !!(st && st.seen),
+      favorited: !!(st && st.favorited),
+    };
   };
 
   const rows = [];
@@ -581,6 +619,14 @@ function buildRelationRows(rel, failOpen, skipPosts = false) {
       a.rel = "noopener";
       a.href = link.url;
       a.textContent = link.text;
+      if (link.favorited) {
+        // Same heart as the pin-mode badge beside the post number.
+        const heart = document.createElement("span");
+        heart.className = "relation-fav";
+        heart.textContent = " ♥";
+        heart.title = "Favorited";
+        a.appendChild(heart);
+      }
       links.appendChild(a);
     });
     rowEl.appendChild(links);
@@ -626,10 +672,15 @@ async function lookUpRelations(ids) {
     const status = await r.json();
     const deleted = new Set(status.deleted || []);
     const seen = new Set(status.seen || []);
+    const favorited = new Set(status.favorited || []);
     ids.forEach((id) => {
       // markSeen may have set this while the lookup ran; it knows better.
       if (relationStatus.has(id)) return;
-      relationStatus.set(id, { deleted: deleted.has(id), seen: seen.has(id) });
+      relationStatus.set(id, {
+        deleted: deleted.has(id),
+        seen: seen.has(id),
+        favorited: favorited.has(id),
+      });
     });
     return true;
   } catch (e) {
@@ -667,8 +718,7 @@ function renderPost(data) {
   renderTags(els.tagsCharacters, data.characters, "character");
   els.meta.hidden = false;
 
-  if (PIN_MODE) setLockState(!!data.is_locked);
-  else setFavoriteState(!!data.is_favorited);
+  applyButtonMode();
 
   if (data.is_review) {
     // Index navigation is managed externally; just keep the counter UI fresh
@@ -1032,7 +1082,7 @@ async function goBack() {
 }
 
 async function toggleFavorite() {
-  if (PIN_MODE) return toggleLock();
+  if (pinMode) return toggleLock();
   if (!current) return;
   const isFavorited = els.btnFav.classList.contains("is-favorited");
   if (isFavorited && !confirmStep(
@@ -1366,6 +1416,31 @@ document.addEventListener("keydown", (e) => {
 });
 
 refreshStats();
+
+// ---------- Top-right menu: pin mode + stats ----------
+function setMenuOpen(open) {
+  els.menuPanel.hidden = !open;
+  els.menuBtn.setAttribute("aria-expanded", String(open));
+  if (open) refreshStats();
+}
+
+els.menuBtn.addEventListener("click", () => {
+  setMenuOpen(els.menuPanel.hidden);
+  // Don't leave focus on the button: Space would re-click it instead of
+  // going to the next post.
+  els.menuBtn.blur();
+});
+document.addEventListener("click", (e) => {
+  if (!els.menuPanel.hidden && !e.target.closest("#menu")) setMenuOpen(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !els.menuPanel.hidden) setMenuOpen(false);
+});
+els.pinMode.addEventListener("change", () => {
+  setPinMode(els.pinMode.checked);
+  els.pinMode.blur();  // same reason as the menu button
+});
+setPinMode(pinMode);
 
 // ---------- Force rescan button (confirm pattern) ----------
 (function initRescanButton() {
